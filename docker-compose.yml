@@ -1,0 +1,99 @@
+# Local infrastructure for the AI-Powered Financial Transaction Monitoring system.
+#   docker compose up -d        # start PostgreSQL (+ pgAdmin)
+#   docker compose down         # stop, keep data
+#   docker compose down -v      # stop and wipe the volume
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: financialsystem-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: financialsystem
+      POSTGRES_USER: financial
+      POSTGRES_PASSWORD: financial
+      # Deterministic collation so index/order behaviour matches across machines.
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C"
+    ports:
+      - "5432:5432"
+    volumes:
+      - financialsystem_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U financial -d financialsystem"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # --- PostgreSQL browser. Connects itself from DATABASE_URL: no login screen,
+  #     no driver to pick. (Adminer defaulted to MySQL and refused the connection.)
+  #     docker compose --profile tools up -d   ->  http://localhost:8080
+  pgweb:
+    image: sosedoff/pgweb:latest
+    container_name: financialsystem-pgweb
+    restart: unless-stopped
+    profiles: ["tools"]
+    environment:
+      # Routed via the host gateway rather than compose DNS: pgweb exits on a
+      # failed first connect, and the resulting restart loop detaches it from
+      # the network before service discovery resolves.
+      PGWEB_DATABASE_URL: postgres://financial:financial@host.docker.internal:5432/financialsystem?sslmode=disable
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "8080:8081"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # --- Browser for DynamoDB Local.
+  #     docker compose --profile tools --profile aws up -d  ->  http://localhost:8001
+  dynamodb-admin:
+    image: aaronshaf/dynamodb-admin:latest
+    container_name: financialsystem-dynamodb-admin
+    restart: unless-stopped
+    profiles: ["tools"]
+    environment:
+      DYNAMO_ENDPOINT: http://dynamodb-local:8000
+      AWS_REGION: ap-south-1
+      AWS_ACCESS_KEY_ID: local
+      AWS_SECRET_ACCESS_KEY: local
+    ports:
+      - "8001:8001"
+
+  # --- Real DynamoDB, locally. Verifies the boto3 backend without an AWS account.
+  #     docker compose --profile aws up -d
+  dynamodb-local:
+    image: amazon/dynamodb-local:latest
+    container_name: financialsystem-dynamodb
+    restart: unless-stopped
+    profiles: ["aws"]
+    command: ["-jar", "DynamoDBLocal.jar", "-sharedDb", "-dbPath", "/data"]
+    working_dir: /home/dynamodblocal
+    user: root
+    ports:
+      - "8002:8000"
+    volumes:
+      - dynamodb_data:/data
+
+  # --- SonarQube Community. Runs the quality gate locally.
+  #     docker compose --profile quality up -d   (first boot takes ~2 min)
+  sonarqube:
+    image: sonarqube:community
+    container_name: financialsystem-sonarqube
+    restart: unless-stopped
+    profiles: ["quality"]
+    environment:
+      SONAR_ES_BOOTSTRAP_CHECKS_DISABLE: "true"
+    ports:
+      - "9000:9000"
+    volumes:
+      - sonar_data:/opt/sonarqube/data
+      - sonar_logs:/opt/sonarqube/logs
+      - sonar_extensions:/opt/sonarqube/extensions
+
+volumes:
+  financialsystem_data:
+    name: financialsystem_data
+  dynamodb_data:
+  sonar_data:
+  sonar_logs:
+  sonar_extensions:

@@ -1,0 +1,35 @@
+[project]
+name = "financial-monitoring"
+version = "1.0.0"
+description = "AI-powered financial transaction monitoring and fraud detection"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q --strict-markers"
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.coverage.run]
+source = ["app", "frontend"]
+branch = true
+# Relative paths so the SonarQube scanner (which runs in a container with a
+# different repo root) can map coverage back onto the analysed files.
+relative_files = true
+omit = ["app/main.py", "frontend/app.py", "migrations/*", "tests/*"]
+
+[tool.coverage.report]
+show_missing = true
+exclude_lines = ["pragma: no cover", "if TYPE_CHECKING:", "raise NotImplementedError"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+# Rule families that overlap with the SonarQube "Code Smell" ruleset.
+select = ["E", "F", "W", "I", "N", "UP", "B", "C4", "SIM", "ARG", "RET", "PTH", "RUF"]
+ignore = ["B008"]   # FastAPI Depends() in defaults is the documented idiom.
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["ARG"]
