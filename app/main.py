@@ -19,7 +19,7 @@ from app.api.v1.router import api_router
 from app.config import get_settings
 from app.logging_setup import configure_logging
 from app.repositories.factory import get_repository
-from app.seed import seed_baseline
+from app.seed import seed_analysts, seed_baseline
 from app.services.ml_scorer import get_scorer
 
 logger = logging.getLogger(__name__)
@@ -49,9 +49,16 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     get_scorer()
     logger.info("Anomaly model warmed up")
 
+    if settings.jwt_secret_is_ephemeral:
+        logger.warning(
+            "JWT_SECRET not set - using a random per-process key. Sessions will "
+            "not survive a restart and will not work across replicas."
+        )
+
     if settings.seed_on_startup:
         try:
             seed_baseline(get_repository())
+            seed_analysts()
         except Exception:
             logger.exception("Baseline seeding failed; continuing with an empty store")
 

@@ -20,20 +20,33 @@ from pathlib import Path
 from typing import Any
 
 import streamlit as st
+from dotenv import load_dotenv
 
 # Allow `streamlit run frontend/app.py` from the repository root.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from frontend import components as ui
 from frontend import theme
-from frontend.api_client import ApiError, MonitoringApiClient
+from frontend.api_client import ApiError, AuthError, MonitoringApiClient
 from frontend.formatting import exact_time, inr, inr_compact, latency, relative_time
 from frontend.scenarios import SCENARIOS
+
+load_dotenv()  # so the console sees the same .env the backend reads
 
 DEFAULT_API = os.getenv("API_BASE_URL", "http://localhost:8000")
 OPEN_STATUSES = ("PENDING_REVIEW", "AUTO_BLOCKED")
 RESOLVED_STATUSES = ("APPROVED", "BLOCKED")
 FEED_LIMIT = 500
+
+# (username, full name, what the role may do)
+SEEDED_ACCOUNTS = (
+    ("admin", "Priya Raman", "ADMIN — full access"),
+    ("analyst", "Arjun Mehta", "ANALYST — can approve and block"),
+    ("viewer", "Neha Shah", "VIEWER — read-only"),
+)
+# Read from the environment rather than hardcoded: the password is whatever
+# SEED_ANALYST_PASSWORD was set to when the accounts were created.
+SEEDED_PASSWORD = os.getenv("SEED_ANALYST_PASSWORD", "")
 
 st.set_page_config(
     page_title="FraudGuard · Compliance",
@@ -46,8 +59,68 @@ theme.inject()
 
 # ----------------------------------------------------------------- data access
 def client() -> MonitoringApiClient:
-    """API client bound to the configured backend."""
-    return MonitoringApiClient(st.session_state.get("api_base_url", DEFAULT_API))
+    """API client bound to the configured backend and current session token."""
+    return MonitoringApiClient(
+        st.session_state.get("api_base_url", DEFAULT_API),
+        token=st.session_state.get("token"),
+    )
+
+
+ALL_VIEWS = ("Monitoring", "Case Queue", "Alert Center")
+ALERTS_VIEW = "Alert Center"
+
+
+def can_see_alerts() -> bool:
+    """Whether this role gets the Alert Center and the notification bell.
+
+    A VIEWER reviews cases but is not part of the alert-handling rota, so the
+    alert surface is hidden from them entirely rather than shown read-only.
+    """
+    return bool(analyst().get("can_resolve_cases"))
+
+
+def allowed_views() -> tuple[str, ...]:
+    """Views the signed-in role may open."""
+    if can_see_alerts():
+        return ALL_VIEWS
+    return tuple(view for view in ALL_VIEWS if view != ALERTS_VIEW)
+
+
+def current_view() -> str:
+    """The page being shown.
+
+    Plain session state, never a widget key. Binding it to `st.radio(key="view")`
+    meant any later write raised StreamlitWidgetAlreadyInstantiatedError - which
+    is exactly what the bell did.
+    """
+    permitted = allowed_views()
+    view = st.session_state.get("view", permitted[0])
+    # A session can carry a view the new role may not open - for example after
+    # signing out of an analyst account and back in as a viewer.
+    return view if view in permitted else permitted[0]
+
+
+def go_to(view: str) -> None:
+    """Navigate. Safe from an on_click callback, which runs before widgets."""
+    st.session_state["view"] = view
+
+
+def analyst() -> dict[str, Any]:
+    """The signed-in analyst's profile."""
+    return st.session_state.get("analyst", {})
+
+
+def can_act() -> bool:
+    """Whether the signed-in role may approve, block, or action an alert."""
+    return bool(analyst().get("can_resolve_cases"))
+
+
+def sign_out() -> None:
+    """Drop the session and return to the login screen."""
+    for key in ("token", "analyst", "results", "results_label", "view", "open_alerts"):
+        st.session_state.pop(key, None)
+    refresh()
+    st.rerun()
 
 
 @st.cache_data(ttl=3, show_spinner=False)
@@ -56,9 +129,52 @@ def load_feed(base_url: str) -> dict[str, Any]:
     return MonitoringApiClient(base_url).list_transactions(limit=FEED_LIMIT)
 
 
+@st.cache_data(ttl=3, show_spinner=False)
+def load_alerts(base_url: str, token: str) -> dict[str, Any]:
+    """Alert feed. Keyed on the token so a role change never serves stale data."""
+    return MonitoringApiClient(base_url, token=token).alerts(limit=FEED_LIMIT)
+
+
 def refresh() -> None:
     """Drop cached reads so the next render reflects new writes."""
     load_feed.clear()
+    load_alerts.clear()
+
+
+def page_header(title: str, subtitle: str, open_alerts: int) -> None:
+    """Page title and the notification bell, on one line.
+
+    `vertical_alignment="center"` keeps the bell level with the title, and the
+    bell uses an on_click callback so navigation happens before any widget on
+    the next run is instantiated.
+    """
+    if not can_see_alerts():
+        # No bell for roles without the alert surface - a button that navigates
+        # somewhere they cannot go is worse than no button.
+        ui.write(f'<div class="page-title-row">{ui.page_head(title, subtitle)}</div>')
+    else:
+        left, right = st.columns([5, 1], vertical_alignment="center")
+        with left:
+            ui.write(f'<div class="page-title-row">{ui.page_head(title, subtitle)}</div>')
+        with right:
+            ui.write('<div class="bell-wrap">')
+            st.button(
+                f"🔔 {open_alerts}" if open_alerts else "🔔",
+                key=f"bell_{title}",
+                on_click=go_to,
+                args=(ALERTS_VIEW,),
+                help=(
+                    f"{open_alerts} open alert{'s' if open_alerts != 1 else ''} — "
+                    "open the Alert Center"
+                    if open_alerts
+                    else "No open alerts"
+                ),
+            )
+            ui.write("</div>")
+
+    # Toasts render *after* the header: emitted before it, they pushed the page
+    # title down and out of line with the sidebar toggle.
+    drain_flash()
 
 
 def partition(records: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
@@ -88,10 +204,10 @@ def submit(transactions: list[dict[str, Any]], label: str) -> None:
     refresh()
 
 
-def resolve(transaction_id: str, decision: str, analyst: str, note: str) -> None:
-    """Apply an analyst override and refresh the queue."""
+def resolve(transaction_id: str, decision: str, note: str) -> None:
+    """Apply an analyst override. The actor is taken from the bearer token."""
     try:
-        client().resolve(transaction_id, decision, analyst, note or None)
+        client().resolve(transaction_id, decision, note or None)
     except ApiError as error:
         st.session_state["flash"] = ("error", str(error))
         return
@@ -110,19 +226,74 @@ def drain_flash() -> None:
 
 
 # -------------------------------------------------------------------- sidebar
+def login_screen() -> None:
+    """Credential form, centred on a painted background."""
+    # A zero-height marker: it only exists so the stylesheet can paint the
+    # login background. The 68vh spacer that used to be here pushed the form
+    # off the bottom of the viewport.
+    ui.write('<div class="login-stage"></div>')
+    _, middle, _ = st.columns([1, 1.15, 1])
+    with middle:
+        with st.container(border=True):
+            ui.write(ui.login_header())
+            with st.form("sign_in", border=False):
+                username = st.text_input("Username", placeholder="analyst")
+                password = st.text_input("Password", type="password", placeholder="••••••••")
+                if st.form_submit_button("Sign in", type="primary", width="stretch"):
+                    _attempt_login(username, password)
+        # Never print a password unless this is plainly a local demo: the same
+        # panel on a deployed console would be a credential leak.
+        is_local = any(
+            host in st.session_state.get("api_base_url", DEFAULT_API)
+            for host in ("localhost", "127.0.0.1")
+        )
+        ui.write(ui.login_hint(SEEDED_ACCOUNTS, SEEDED_PASSWORD if is_local else ""))
+        ui.write(
+            '<div class="login-foot">FraudGuard · AI-powered transaction monitoring</div>'
+        )
+
+
+def _attempt_login(username: str, password: str) -> None:
+    """Exchange credentials for a token and start the session."""
+    if not username or not password:
+        st.warning("Enter both a username and a password.")
+        return
+    try:
+        session = client().login(username.strip(), password)
+    except ApiError as error:
+        st.error(str(error))
+        return
+    st.session_state["token"] = session["access_token"]
+    st.session_state["analyst"] = session["analyst"]
+    refresh()
+    st.rerun()
+
+
 def sidebar(health: dict[str, Any] | None, counts: dict[str, int]) -> str:
-    """Single navigation menu plus connection settings. Returns the active view."""
+    """Navigation, system status, then the signed-in analyst.
+
+    Navigation is a column of buttons rather than a radio: the radio rendered
+    visible selection circles and, as a widget, locked `view` against writes.
+    """
+    active = current_view()
     with st.sidebar:
         ui.write(ui.sidebar_brand())
-        view = st.radio(
-            "Menu",
-            ["Monitoring", "Case Queue"],
-            label_visibility="collapsed",
-            key="view",
-        )
-        ui.write(ui.nav_menu("queue" if view == "Case Queue" else "monitoring", counts))
+        ui.write('<div class="nav-list">')
+        badges = {"Case Queue": counts.get("open"), ALERTS_VIEW: counts.get("alerts")}
+        for view in allowed_views():
+            count = badges.get(view)
+            st.button(
+                f"{view}  ·  {count}" if count else view,
+                key=f"nav_{view}",
+                on_click=go_to,
+                args=(view,),
+                width="stretch",
+                type="primary" if view == active else "secondary",
+            )
+        ui.write("</div>")
 
-        with st.expander("Connection"):
+        with st.expander("System status"):
+            ui.write(ui.system_status(health))
             st.text_input(
                 "API base URL",
                 value=st.session_state.get("api_base_url", DEFAULT_API),
@@ -133,8 +304,11 @@ def sidebar(health: dict[str, Any] | None, counts: dict[str, int]) -> str:
                 refresh()
                 st.rerun()
 
-        ui.write(ui.nav_footer(health))
-    return view
+        ui.write(ui.nav_footer(analyst()))
+        if st.button("Sign out", width="stretch"):
+            sign_out()
+
+    return active
 
 
 # ------------------------------------------------------------------- KPI row
@@ -289,7 +463,11 @@ def render_result(record: dict[str, Any]) -> None:
 # --------------------------------------------------------------- monitoring
 def render_monitoring(feed: dict[str, Any], groups: dict[str, list]) -> None:
     """Overview page: KPIs, cases table, right rail, simulator."""
-    ui.write(ui.page_head("Compliance Overview", "Real-time transaction monitoring", "New case"))
+    page_header(
+        "Compliance Overview",
+        "Real-time transaction monitoring",
+        st.session_state.get("open_alerts", 0),
+    )
     render_kpis(feed, groups)
 
     main, rail = st.columns([2.05, 1], gap="medium")
@@ -366,33 +544,186 @@ def render_case(record: dict[str, Any]) -> None:
                 )
                 return
 
+            if not can_act():
+                st.info(
+                    "Read-only: your role cannot approve or block. "
+                    "Sign in as an ANALYST or ADMIN to action this case."
+                )
+                return
+
             st.divider()
-            action = st.columns([2, 3, 1.2, 1.3])
-            analyst = action[0].text_input(
-                "Analyst", value="analyst", key=f"who_{record['transaction_id']}",
-                label_visibility="collapsed", placeholder="Analyst",
-            )
-            note = action[1].text_input(
+            action = st.columns([4, 1.2, 1.3])
+            note = action[0].text_input(
                 "Note", key=f"note_{record['transaction_id']}",
                 label_visibility="collapsed", placeholder="Resolution note (optional)",
             )
-            if action[2].button("Release", key=f"ok_{record['transaction_id']}", width="stretch"):
-                resolve(record["transaction_id"], "APPROVED", analyst, note)
-            if action[3].button(
+            if action[1].button("Release", key=f"ok_{record['transaction_id']}", width="stretch"):
+                resolve(record["transaction_id"], "APPROVED", note)
+            if action[2].button(
                 "Confirm fraud", key=f"no_{record['transaction_id']}",
                 type="primary", width="stretch",
             ):
-                resolve(record["transaction_id"], "BLOCKED", analyst, note)
+                resolve(record["transaction_id"], "BLOCKED", note)
+
+
+# The KPI cards are the filter. Each one is a card with a transparent button
+# laid over it, so the whole card is the click target.
+ALERT_TABS: tuple[tuple[str, str, str, str], ...] = (
+    ("Open", "🔔", "awaiting an analyst", ""),
+    ("Critical", "■", "blocked transactions", "is-critical"),
+    ("Past SLA", "⏱", "response target elapsed", "is-warning"),
+    ("Closed", "✓", "investigations finished", "is-good"),
+)
+
+
+def _matches_tab(alert: dict[str, Any], tab: str) -> bool:
+    """Whether an alert belongs under the selected tab."""
+    if tab == "All":
+        return True
+    if tab == "Open":
+        return alert["status"] == "OPEN"
+    if tab == "Critical":
+        return alert["severity"] == "CRITICAL" and alert["status"] != "CLOSED"
+    if tab == "Past SLA":
+        return alert["is_overdue"]
+    return alert["status"] == "CLOSED"
+
+
+def _alert_tab() -> str:
+    """The currently selected alert filter."""
+    return st.session_state.get("alert_tab", "Open")
+
+
+def _select_tab(tab: str) -> None:
+    """Change the alert filter. Callback-safe."""
+    st.session_state["alert_tab"] = tab
+
+
+def render_alert_tabs(alerts: list[dict[str, Any]]) -> str:
+    """Four KPI cards acting as filters. Returns the selected tab."""
+    active = _alert_tab()
+    columns = st.columns(len(ALERT_TABS))
+
+    for (tab, icon, foot, tone), column in zip(ALERT_TABS, columns, strict=True):
+        count = sum(1 for a in alerts if _matches_tab(a, tab))
+        with column:
+            ui.write(
+                '<div class="kpi-slot">'
+                + ui.kpi(
+                    tab,
+                    str(count),
+                    icon,
+                    foot=foot,
+                    primary=(tab == active),
+                    tone="" if tab == active else (tone if count else ""),
+                )
+                + "</div>"
+            )
+            st.button(
+                f"Show {tab}",
+                key=f"tab_{tab}",
+                on_click=_select_tab,
+                args=(tab,),
+                width="stretch",
+                help=f"Show {tab.lower()} alerts",
+            )
+    return active
+
+
+def render_alerts() -> None:
+    """Alert Center: every REVIEW and BLOCK raised, with SLA state."""
+    try:
+        feed = load_alerts(
+            st.session_state.get("api_base_url", DEFAULT_API), st.session_state["token"]
+        )
+    except AuthError as error:
+        st.error(f"{error} Sign in again.")
+        return
+    except ApiError as error:
+        st.error(str(error))
+        return
+
+    summary = feed["summary"]
+    alerts = feed["alerts"]
+    page_header(
+        "Alert Center",
+        f"{summary['open_count']} open · {summary['overdue_count']} past SLA",
+        summary["open_count"],
+    )
+
+    if not can_act():
+        ui.write(ui.readonly_banner(analyst().get("role", "VIEWER")))
+
+    chosen = render_alert_tabs(alerts)
+    st.caption(
+        "**Past SLA** — the response-time target for the alert's severity has "
+        "elapsed and it is still unresolved "
+        "(Critical 60 min · High 4 h · Medium 24 h)."
+    )
+
+    visible = [a for a in alerts if _matches_tab(a, chosen)]
+    if not visible:
+        ui.write(
+            ui.empty_state(
+                "✓" if chosen != "Closed" else "🔍",
+                "Nothing to action" if chosen != "Closed" else "Nothing closed yet",
+                f"No alerts are currently under “{chosen}”.",
+            )
+        )
+        return
+
+    # Breached SLA first, then severity, then oldest - the work queue order.
+    order = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2}
+    for alert in sorted(
+        visible,
+        key=lambda a: (not a["is_overdue"], order.get(a["severity"], 9), a["created_at"]),
+    ):
+        with st.container(border=True):
+            ui.write(ui.alert_headline(alert))
+            with st.expander("Detail"):
+                st.markdown(alert["detail"])
+                st.caption(
+                    f"Transaction `{alert['transaction_id']}` · raised "
+                    f"{exact_time(alert['created_at'])} · response target "
+                    f"{exact_time(alert['sla_due_at'])} · "
+                    f"{'sent to webhook' if alert['dispatched'] else 'recorded, not dispatched'}"
+                )
+                if not can_act() or alert["status"] == "CLOSED":
+                    continue
+                buttons = st.columns([1.2, 1.2, 4])
+                if alert["status"] == "OPEN" and buttons[0].button(
+                    "Acknowledge", key=f"ack_{alert['id']}", width="stretch"
+                ):
+                    _alert_action(alert["id"], "acknowledge")
+                if buttons[1].button(
+                    "Close", key=f"cls_{alert['id']}", type="primary", width="stretch"
+                ):
+                    _alert_action(alert["id"], "close")
+
+
+def _alert_action(alert_id: int, action: str) -> None:
+    """Acknowledge or close an alert, then refresh."""
+    api = client()
+    try:
+        if action == "acknowledge":
+            api.acknowledge_alert(alert_id)
+        else:
+            api.close_alert(alert_id)
+    except ApiError as error:
+        st.session_state["flash"] = ("error", str(error))
+        return
+    st.session_state["flash"] = ("success", f"Alert {alert_id} {action}d.")
+    refresh()
+    st.rerun()
 
 
 def render_queue(feed: dict[str, Any], groups: dict[str, list]) -> None:
     """Case queue page."""
     records = feed["transactions"]
-    ui.write(
-        ui.page_head(
-            "Case Queue",
-            f"{len(groups['open'])} open · {len(records)} scored in the current window",
-        )
+    page_header(
+        "Case Queue",
+        f"{len(groups['open'])} open · {len(records)} scored in the current window",
+        st.session_state.get("open_alerts", 0),
     )
 
     if not records:
@@ -441,23 +772,51 @@ def render_queue(feed: dict[str, Any], groups: dict[str, list]) -> None:
 # ------------------------------------------------------------------------ main
 def main() -> None:
     """Render the console."""
+    if not st.session_state.get("token"):
+        login_screen()
+        return
+
     try:
         health: dict[str, Any] | None = client().health()
         feed = load_feed(st.session_state.get("api_base_url", DEFAULT_API))
+        open_alerts = 0
+        if can_see_alerts():
+            summary = load_alerts(
+                st.session_state.get("api_base_url", DEFAULT_API), st.session_state["token"]
+            )["summary"]
+            open_alerts = summary["open_count"]
+    except AuthError:
+        # The token expired or the account was disabled: drop straight back to
+        # the sign-in form rather than leaving a half-rendered console.
+        for key in ("token", "analyst"):
+            st.session_state.pop(key, None)
+        refresh()
+        st.warning("Your session has ended. Please sign in again.")
+        login_screen()
+        return
     except ApiError as error:
         sidebar(None, {})
         ui.write(ui.page_head("Compliance Overview", "Backend unreachable"))
-        st.error(f"{error}\n\nStart the backend with `make api`, or update the sidebar URL.")
+        st.error(
+            f"{error}\n\nStart the backend with `make api`, "
+            "or update the sidebar URL."
+        )
         return
 
     groups = partition(feed["transactions"])
-    view = sidebar(health, {"open": len(groups["open"])})
-    drain_flash()
+    counts = {"open": len(groups["open"]), "alerts": open_alerts}
+    st.session_state["open_alerts"] = open_alerts
+    view = sidebar(health, counts)
 
-    if view == "Case Queue":
+    if view == ALERTS_VIEW:
+        render_alerts()
+    elif view == "Case Queue":
         render_queue(feed, groups)
     else:
         render_monitoring(feed, groups)
 
 
-main()
+# Streamlit executes this file as "__main__", so the guard does not change how
+# the console runs - it only makes the module importable by the test suite.
+if __name__ == "__main__":
+    main()

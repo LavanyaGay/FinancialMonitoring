@@ -65,3 +65,24 @@ ML_MAX_UPLIFT: Final[int] = 15          # hard cap on the ML contribution
 # --- History windows -------------------------------------------------------
 RECENT_HISTORY_LIMIT: Final[int] = 10   # rows fetched per user for rule evaluation
 AI_CONTEXT_HISTORY_LIMIT: Final[int] = 5  # rows sent to the AI investigator
+
+
+
+# Rules whose plain-English name is not just a capitalised code.
+_RULE_LABELS: Final[dict[str, str]] = {
+    "HIGH_AMOUNT_ANOMALY": "Unusually large for this customer",
+    "VELOCITY_ATTACK": "Rapid burst of transactions",
+    "NEW_DEVICE": "Unrecognised device",
+    "IMPOSSIBLE_TRAVEL": "Impossible travel between locations",
+    "CATEGORY_AMOUNT_ANOMALY": "Far above typical spend for this category",
+    "ML_ANOMALY": "Flagged as an outlier by the ML model",
+}
+
+
+def humanise_rule(code: str) -> str:
+    """Turn a rule code into something an analyst reads, not a log line.
+
+    Falls back to a capitalised form so a rule added later still renders
+    sensibly before anyone writes it a label.
+    """
+    return _RULE_LABELS.get(code, code.replace("_", " ").strip().capitalize())

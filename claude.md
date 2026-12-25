@@ -3,7 +3,7 @@ Act as a Senior Cloud & Fintech Staff Engineer. I am building a functional 1-day
 Build a complete, runnable application using this exact stack:
 - **Backend:** FastAPI (Python) + `mangum` (AWS Lambda ASGI adapter) + Pydantic v2
 - **Database:** Amazon DynamoDB via `boto3` (with an automatic in-memory dictionary fallback if `USE_LOCAL_DB=true` so I can test locally without AWS credentials first)
-- **AI Layer:** Anthropic Python SDK (`claude-3-5-haiku-latest`) using structured JSON output for fraud typology classification and analyst investigation summaries (with a mock fallback if `ANTHROPIC_API_KEY` is not set)
+- **AI Layer:** Anthropic Python SDK (`claude-haiku-4-5`) using structured JSON output for fraud typology classification and analyst investigation summaries (with a mock fallback if `ANTHROPIC_API_KEY` is not set). Model id is configurable via `ANTHROPIC_MODEL`. **Do not revert to `claude-3-5-haiku-latest`** — that id was retired on 2026-02-19 and now returns HTTP 404.
 - **Frontend:** Streamlit (`app.py`) configurable via an `API_BASE_URL` environment variable (pointing either to `http://localhost:8000` or my AWS Lambda Function URL)
 
 ### Project Structure
@@ -34,7 +34,7 @@ Create a clean 4-file project:
    Cap `rule_score` at 100.
 
 4. **AI Investigation Agent (Triggered when `rule_score >= 40`):**
-   - Send the transaction, triggered rules, and the user's recent history to Claude (`claude-3-5-haiku-latest`).
+   - Send the transaction, triggered rules, and the user's recent history to Claude (`claude-haiku-4-5`).
    - Return structured JSON: `adjusted_risk_score` (0-100), `fraud_typology` (e.g., "Account Takeover", "Velocity Attack", "Mule Transfer", "Legitimate Outlier"), and `analyst_summary` (2 concise sentences).
    - If `rule_score < 40`, skip the AI call to keep latency low and set `decision = "APPROVE"`.
    - Thresholds: `< 40` = `APPROVE`, `40–74` = `REVIEW`, `>= 75` = `BLOCK`.

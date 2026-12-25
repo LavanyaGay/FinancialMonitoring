@@ -123,12 +123,15 @@ def _deterministic_verdict(
             typology = _MOCK_TYPOLOGY[code]
             break
 
-    rule_names = ", ".join(detail.code for detail in evaluation.details) or "no rules"
-    summary = (
-        f"Flagged at risk score {baseline_score}/100 by {rule_names}; "
-        f"pattern is consistent with {typology}. "
-        f"Recommended action: route to the analyst queue for manual review ({reason})."
+    # Deliberately does NOT re-list the triggered rules: the alert body already
+    # shows them, and repeating them made the message read as duplicated noise.
+    action = (
+        "Hold the payment and contact the customer on a known-good number before releasing it."
+        if baseline_score >= 75
+        else "Review the customer's recent activity and confirm the payment with them."
     )
+    summary = f"Consistent with {typology}. Recommended action: {action}"
+    logger.debug("Deterministic verdict used (%s)", reason)
     return AiVerdict(
         adjusted_risk_score=baseline_score,
         fraud_typology=str(typology),

@@ -18,13 +18,13 @@ from frontend.components import (
     kpi,
     kpi_row,
     nav_footer,
-    nav_menu,
     page_head,
     risk_donut,
     risk_meter,
     rule_chips,
     sidebar_brand,
     status_of,
+    system_status,
     verdict_banner,
 )
 
@@ -194,36 +194,41 @@ def test_sidebar_brand_shows_the_product_name():
     assert "FraudGuard" in sidebar_brand()
 
 
-def test_nav_menu_marks_the_active_destination():
-    markup = nav_menu("queue", {"open": 3})
-    assert markup.count("nav-item active") == 1
-    assert "Case Queue" in markup
+def test_system_status_lists_every_backend_mode():
+    """Diagnostics moved out of the analyst's face into an expander."""
+    markup = system_status(HEALTH)
+    for label in ("Database", "AI investigator", "ML model", "Alert delivery"):
+        assert label in markup
 
 
-def test_nav_menu_badges_the_open_case_count():
-    assert '<span class="nav-count">3</span>' in nav_menu("queue", {"open": 3})
+def test_system_status_reports_simulated_ai_honestly():
+    assert "Simulated" in system_status(HEALTH)
 
 
-def test_nav_menu_hides_a_zero_badge():
-    assert "nav-count" not in nav_menu("monitoring", {"open": 0})
+def test_system_status_reports_an_offline_backend():
+    assert "Backend offline" in system_status(None)
 
 
-def test_nav_footer_surfaces_backend_ai_and_ml_modes():
-    markup = nav_footer(HEALTH)
-    assert "SQL" in markup
-    assert "AI simulated" in markup      # mock mode is surfaced, not hidden
-    assert "ML on" in markup
+def test_nav_footer_shows_the_signed_in_analyst():
+    markup = nav_footer({"full_name": "Arjun Mehta", "role": "ANALYST", "username": "analyst"})
+    assert "Arjun Mehta" in markup
+    assert "role-ANALYST" in markup
+    assert "AM" in markup  # initials avatar
 
 
-def test_nav_footer_reports_an_offline_backend():
-    assert "Backend offline" in nav_footer(None)
+def test_nav_footer_handles_no_session():
+    assert "Not signed in" in nav_footer(None)
 
 
 # ------------------------------------------------------------------ detail
 def test_page_head_renders_title_and_subtitle():
-    markup = page_head("Compliance Overview", "Real-time monitoring", "New case")
+    markup = page_head("Compliance Overview", "Real-time monitoring")
     assert "Compliance Overview" in markup
-    assert "New case" in markup
+    assert "Real-time monitoring" in markup
+
+
+def test_page_head_omits_an_empty_subtitle():
+    assert "page-sub" not in page_head("Alert Center")
 
 
 def test_verdict_banner_carries_score_and_decision():
@@ -296,3 +301,91 @@ def test_card_head_is_standalone_for_widget_containers():
     assert markup.count("<div") == markup.count("</div>")
     assert "card-inline-head" in markup
     assert "card-body" not in markup
+
+
+# --- Alert headline: names, not ids --------------------------------------
+def _alert(**overrides):
+    base = {
+        "id": 1,
+        "transaction_id": "wh_14fe00_blk",
+        "user_id": "user_102",
+        "customer_name": "Divya Nair",
+        "severity": "CRITICAL",
+        "status": "OPEN",
+        "title": "Blocked: ₹9,00,000.00 to QuickWire",
+        "detail": "...",
+        "risk_score": 100,
+        "amount": 900000.0,
+        "assigned_to": None,
+        "assigned_to_name": None,
+        "assigned_to_role": None,
+        "sla_due_at": "2099-01-01T00:00:00Z",
+        "acknowledged_at": None,
+        "closed_at": None,
+        "dispatched": True,
+        "created_at": "2026-12-25T09:08:23Z",
+        "is_overdue": False,
+    }
+    base.update(overrides)
+    return base
+
+
+def test_alert_headline_names_the_customer_not_the_id():
+    """`user_102` told an analyst nothing about who was involved."""
+    from frontend.components import alert_headline
+
+    markup = alert_headline(_alert())
+    assert "Divya Nair" in markup
+
+
+def test_alert_headline_falls_back_to_the_id_when_unnamed():
+    from frontend.components import alert_headline
+
+    assert "user_102" in alert_headline(_alert(customer_name=""))
+
+
+def test_alert_headline_names_the_assignee_with_their_role():
+    """A bare "analyst" was ambiguous: person, role, or queue?"""
+    from frontend.components import alert_headline
+
+    markup = alert_headline(
+        _alert(assigned_to="analyst", assigned_to_name="Arjun Mehta", assigned_to_role="ANALYST")
+    )
+    assert "Arjun Mehta" in markup
+    assert "(ANALYST)" in markup
+
+
+def test_alert_headline_shows_a_countdown_not_the_word_scheduled():
+    """Regression: a future SLA rendered as the nonsense "due scheduled"."""
+    from frontend.components import alert_headline
+
+    markup = alert_headline(_alert())
+    assert "scheduled" not in markup
+    assert "due in" in markup
+
+
+def test_alert_headline_marks_a_breached_sla():
+    from frontend.components import alert_headline
+
+    markup = alert_headline(_alert(is_overdue=True, sla_due_at="2020-01-01T00:00:00Z"))
+    assert "overdue by" in markup
+    assert "sla-breach" in markup
+
+
+def test_a_closed_alert_shows_resolved_rather_than_a_deadline():
+    from frontend.components import alert_headline
+
+    markup = alert_headline(_alert(status="CLOSED", sla_due_at="2020-01-01T00:00:00Z"))
+    assert "resolved" in markup
+    assert "overdue" not in markup
+
+
+def test_login_hint_renders_a_real_em_dash_not_an_html_entity():
+    """Regression: `&mdash;` in the data was escaped and shown literally."""
+    from frontend.components import login_hint
+
+    markup = login_hint((("analyst", "Arjun Mehta", "ANALYST — can approve"),), "changeme")
+    assert "&amp;mdash;" not in markup
+    assert "&mdash;" not in markup
+    assert "—" in markup
+    assert "changeme" in markup

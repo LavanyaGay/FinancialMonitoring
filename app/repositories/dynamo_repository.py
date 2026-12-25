@@ -128,13 +128,13 @@ class DynamoTransactionRepository(TransactionRepository):
         self._table = resource.Table(table_name or settings.dynamodb_table)
 
     # ------------------------------------------------------------------ users
-    def ensure_user(self, user_id: str, home_location: str) -> None:
+    def ensure_user(self, user_id: str, home_location: str, full_name: str = "") -> None:
         self._table.put_item(
             Item={
                 "user_id": user_id,
                 "timestamp": _USER_PROFILE_SORT_KEY,
                 "record_type": "profile",
-                "full_name": f"Customer {user_id}",
+                "full_name": full_name or f"Customer {user_id}",
                 "home_location": home_location,
             }
         )

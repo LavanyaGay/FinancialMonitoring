@@ -36,8 +36,11 @@ def capture(monkeypatch):
     """Record outgoing requests and return a canned response."""
     calls: list[dict] = []
 
-    def fake_request(method, url, json=None, timeout=None):
-        calls.append({"method": method, "url": url, "json": json, "timeout": timeout})
+    def fake_request(method, url, json=None, timeout=None, headers=None):
+        calls.append({
+            "method": method, "url": url, "json": json,
+            "timeout": timeout, "headers": headers or {},
+        })
         return _Response(200, {"ok": True})
 
     monkeypatch.setattr(module.requests, "request", fake_request)
@@ -55,7 +58,7 @@ def test_each_endpoint_targets_the_documented_path(capture):
     client.health()
     client.score({"transaction_id": "t"})
     client.list_transactions(limit=50)
-    client.resolve("t1", "APPROVED", "alice", "note")
+    client.resolve("t1", "APPROVED", "note")
 
     paths = [call["url"].removeprefix("http://localhost:8000/api/v1") for call in capture]
     assert paths == [
@@ -68,12 +71,10 @@ def test_each_endpoint_targets_the_documented_path(capture):
 
 
 def test_resolve_sends_the_expected_body(capture):
-    MonitoringApiClient("http://localhost:8000").resolve("t1", "BLOCKED", "alice", None)
-    assert capture[-1]["json"] == {
-        "decision": "BLOCKED",
-        "resolved_by": "alice",
-        "note": None,
-    }
+    """No `resolved_by`: the server takes the actor from the bearer token."""
+    MonitoringApiClient("http://localhost:8000").resolve("t1", "BLOCKED", None)
+    assert capture[-1]["json"] == {"decision": "BLOCKED", "note": None}
+    assert "resolved_by" not in capture[-1]["json"]
 
 
 # ------------------------------------------------------------ error translation
@@ -163,3 +164,62 @@ def test_travel_scenario_changes_city_within_the_ten_minute_window():
     assert len({leg["location"] for leg in legs}) == 2
     gap = parse_timestamp(legs[1]["timestamp"]) - parse_timestamp(legs[0]["timestamp"])
     assert 0 < gap.total_seconds() <= 600
+
+
+# ----------------------------------------------------------- bearer tokens
+def test_no_authorization_header_without_a_token(capture):
+    MonitoringApiClient("http://localhost:8000").health()
+    assert "Authorization" not in capture[0]["headers"]
+
+
+def test_the_token_is_sent_as_a_bearer_header(capture):
+    MonitoringApiClient("http://localhost:8000", token="abc123").health()
+    assert capture[0]["headers"]["Authorization"] == "Bearer abc123"
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_auth_failures_raise_autherror_not_a_generic_apierror(monkeypatch, status):
+    """The console distinguishes "sign in again" from "your role cannot"."""
+    from frontend.api_client import AuthError
+
+    monkeypatch.setattr(
+        module.requests,
+        "request",
+        lambda *a, **k: _Response(status, {"detail": "Not authorised."}),
+    )
+    with pytest.raises(AuthError, match="Not authorised"):
+        MonitoringApiClient("http://localhost:8000", token="t").alerts()
+
+
+def test_autherror_is_an_apierror_so_broad_handlers_still_catch_it():
+    from frontend.api_client import ApiError, AuthError
+
+    assert issubclass(AuthError, ApiError)
+
+
+def test_error_detail_is_extracted_from_the_json_body(monkeypatch):
+    monkeypatch.setattr(
+        module.requests,
+        "request",
+        lambda *a, **k: _Response(500, {"detail": "backend exploded"}, text="raw"),
+    )
+    with pytest.raises(ApiError, match="backend exploded"):
+        MonitoringApiClient("http://localhost:8000").health()
+
+
+def test_alert_endpoints_target_the_documented_paths(capture):
+    client = MonitoringApiClient("http://localhost:8000", token="t")
+    client.alerts(status="OPEN", limit=50)
+    client.acknowledge_alert(7)
+    client.close_alert(7)
+    client.login("analyst", "pw")
+    client.me()
+
+    paths = [c["url"].removeprefix("http://localhost:8000/api/v1") for c in capture]
+    assert paths == [
+        "/alerts?limit=50&status=OPEN",
+        "/alerts/7/acknowledge",
+        "/alerts/7/close",
+        "/auth/login",
+        "/auth/me",
+    ]

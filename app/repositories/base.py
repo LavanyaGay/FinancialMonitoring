@@ -56,8 +56,12 @@ class TransactionRepository(ABC):
     """Interface every storage backend must satisfy."""
 
     @abstractmethod
-    def ensure_user(self, user_id: str, home_location: str) -> None:
-        """Create the user row if it does not already exist."""
+    def ensure_user(self, user_id: str, home_location: str, full_name: str = "") -> None:
+        """Create the customer row if it does not already exist.
+
+        `full_name` lets a seeded customer carry a real name so alerts can say
+        who was involved rather than echoing an opaque id.
+        """
 
     @abstractmethod
     def get_user_history(self, user_id: str, limit: int) -> UserHistory:

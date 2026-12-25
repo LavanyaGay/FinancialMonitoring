@@ -182,3 +182,25 @@ Velocity firing only on the **fourth** transaction is correct: the rule requires
 - No contract test against the live Anthropic API. The schema is pinned by
   `AiVerdict`, but a breaking SDK change would only surface at runtime.
 - The Streamlit UI is compile-checked only — no browser-level test.
+
+
+## Writing tests that satisfy SonarQube S5863
+
+`python:S5863` flags an assertion whose two sides are the same expression. It
+caught this suite three times, always for the same legitimate reason: testing
+**non-determinism or determinism** means calling the same thing twice.
+
+```python
+# Flagged - and genuinely hard to read
+assert hash_password("x") != hash_password("x")
+assert score(txn, history) == score(txn, history)
+assert avatar("user_101") == avatar("user_101")
+
+# Correct: name both results, and say in the docstring why two calls exist
+first_hash = hash_password("x")
+second_hash = hash_password("x")
+assert first_hash != second_hash
+```
+
+Naming the two results resolves the finding **and** reads better, so this is a
+real improvement rather than a rule worked around. Write it this way first time.

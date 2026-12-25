@@ -33,6 +33,7 @@ from app.schemas.transaction import (
 )
 from app.services import ml_scorer, rules_engine
 from app.services.ai_investigator import AiInvestigator, get_investigator
+from app.services.alert_service import AlertService
 
 logger = logging.getLogger(__name__)
 
@@ -66,10 +67,12 @@ class ScoringService:
         repository: TransactionRepository,
         investigator: AiInvestigator | None = None,
         settings: Settings | None = None,
+        alerts: AlertService | None = None,
     ) -> None:
         self._repository = repository
         self._investigator = investigator or get_investigator()
         self._settings = settings or get_settings()
+        self._alerts = alerts
 
     # ------------------------------------------------------------- decisions
     def _decide(self, score: int) -> Decision:
@@ -141,6 +144,7 @@ class ScoringService:
         )
 
         self._repository.save_transaction(record)
+        self._raise_alert(record)
         logger.info(
             "Scored %s user=%s rule=%d ml=%d final=%d decision=%s ai=%s",
             record.transaction_id,
@@ -152,6 +156,20 @@ class ScoringService:
             record.ai_invoked,
         )
         return record
+
+    def _raise_alert(self, record: TransactionRecord) -> None:
+        """Generate an investigation alert, if one is warranted.
+
+        Alerting must never break scoring: a monitoring platform that drops a
+        payment because a notification failed has failed worse than one that
+        misses a notification.
+        """
+        if self._alerts is None:
+            return
+        try:
+            self._alerts.raise_for(record)
+        except Exception:
+            logger.exception("Alert generation failed for %s", record.transaction_id)
 
     # ------------------------------------------------------------- read side
     def list_transactions(self, limit: int = 200) -> list[TransactionRecord]:
@@ -192,10 +210,16 @@ class ScoringService:
     def resolve(
         self, transaction_id: str, new_status: CaseStatus, resolved_by: str, note: str | None
     ) -> TransactionRecord | None:
-        """Apply an analyst override to an existing transaction."""
-        return self._repository.resolve_transaction(
+        """Apply an analyst override, closing any alerts it answers."""
+        record = self._repository.resolve_transaction(
             transaction_id=transaction_id,
             new_status=str(new_status),
             resolved_by=resolved_by,
             note=note,
         )
+        if record is not None and self._alerts is not None:
+            try:
+                self._alerts.close_for_transaction(transaction_id, resolved_by)
+            except Exception:
+                logger.exception("Failed to close alerts for %s", transaction_id)
+        return record

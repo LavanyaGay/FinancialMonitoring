@@ -59,18 +59,20 @@ def _to_record(row: Transaction) -> TransactionRecord:
 class SqlTransactionRepository(TransactionRepository):
     """Stores users, transactions and the analyst audit trail in PostgreSQL."""
 
-    def ensure_user(self, user_id: str, home_location: str) -> None:
+    def ensure_user(self, user_id: str, home_location: str, full_name: str = "") -> None:
         with session_scope() as session:
-            self._ensure_user_in_session(session, user_id, home_location)
+            self._ensure_user_in_session(session, user_id, home_location, full_name)
 
     @staticmethod
-    def _ensure_user_in_session(session: Session, user_id: str, home_location: str) -> None:
+    def _ensure_user_in_session(
+        session: Session, user_id: str, home_location: str, full_name: str = ""
+    ) -> None:
         if session.get(User, user_id) is not None:
             return
         session.add(
             User(
                 user_id=user_id,
-                full_name=f"{_DEFAULT_NAME_PREFIX} {user_id}",
+                full_name=full_name or f"{_DEFAULT_NAME_PREFIX} {user_id}",
                 home_location=home_location,
             )
         )

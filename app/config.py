@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import secrets
 from functools import lru_cache
-from typing import Literal
+from typing import ClassVar, Literal
 from urllib.parse import quote_plus
 
 from pydantic import Field, field_validator, model_validator
@@ -44,6 +45,23 @@ class Settings(BaseSettings):
     # boto3 client without an AWS account. Empty means the AWS endpoint.
     dynamodb_endpoint_url: str = ""
 
+    # --- Authentication ----------------------------------------------------
+    # Left empty by default so no signing secret is ever committed. When unset,
+    # a random per-process key is generated: tokens then stop working across a
+    # restart, which is fine locally and loudly wrong for a deployment.
+    jwt_secret: str = ""
+    jwt_secret_is_ephemeral: bool = False
+    jwt_algorithm: str = "HS256"
+    jwt_expiry_minutes: int = Field(default=480, ge=5, le=10_080)
+    seed_analyst_password: str = "changeme"
+
+    # --- Alerting ----------------------------------------------------------
+    alert_webhook_url: str = ""
+    alert_webhook_timeout: float = Field(default=5.0, gt=0, le=60)
+    alert_sla_minutes_critical: int = Field(default=60, ge=1)
+    alert_sla_minutes_high: int = Field(default=240, ge=1)
+    alert_sla_minutes_medium: int = Field(default=1440, ge=1)
+
     # --- AI layer ----------------------------------------------------------
     anthropic_api_key: str = ""
     anthropic_model: str = "claude-haiku-4-5"
@@ -82,6 +100,29 @@ class Settings(BaseSettings):
                 f"{self.db_driver}://{auth}@{self.db_host}:{self.db_port}/{self.db_name}",
             )
         return self
+
+    # HMAC-SHA256 keys shorter than the 32-byte digest add no strength
+    # (RFC 7518 section 3.2), so a configured-but-weak key is rejected rather
+    # than silently accepted.
+    MIN_JWT_SECRET_LENGTH: ClassVar[int] = 32
+
+    @model_validator(mode="after")
+    def _ensure_signing_key(self) -> Settings:
+        """Generate an ephemeral signing key when none is configured."""
+        if not self.jwt_secret:
+            object.__setattr__(self, "jwt_secret", secrets.token_urlsafe(48))
+            object.__setattr__(self, "jwt_secret_is_ephemeral", True)
+        elif len(self.jwt_secret) < self.MIN_JWT_SECRET_LENGTH:
+            raise ValueError(
+                f"jwt_secret must be at least {self.MIN_JWT_SECRET_LENGTH} characters; "
+                "generate one with: python -c \"import secrets;print(secrets.token_urlsafe(48))\""
+            )
+        return self
+
+    @property
+    def alerts_dispatch_enabled(self) -> bool:
+        """True when an outbound webhook is configured."""
+        return bool(self.alert_webhook_url.strip())
 
     @property
     def ai_enabled(self) -> bool:

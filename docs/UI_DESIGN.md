@@ -153,3 +153,160 @@ which both clipped the page title and deleted the **sidebar expand control** —
 leaving no way to reopen the menu once collapsed. Only the menu and deploy
 button are hidden now; the header keeps its height and the toggle is restyled
 to read against the light plane.
+
+
+## Fourth review — what the screenshots exposed
+
+Eight issues, all fixed. Several were not cosmetic.
+
+### Alert text was written for a developer, not an analyst
+
+Before:
+
+```
+BLOCK - Mule Account Transfer
+user_102 · ₹9,00,000.00 · risk 100 · 42m ago · analyst
+due scheduled
+Risk 100/100 (rules 100, ML 62). Triggered: HIGH_AMOUNT_ANOMALY, NEW_DEVICE,
+IMPOSSIBLE_TRAVEL... Flagged at risk score 100/100 by HIGH_AMOUNT_ANOMALY,
+NEW_DEVICE, IMPOSSIBLE_TRAVEL...; pattern is consistent with Mule Account
+Transfer. Recommended action: ... (mock mode).
+```
+
+Five distinct defects in one message:
+
+| Defect | Fix |
+|---|---|
+| `user_102` — an id, not a person | Customers carry real names; alerts join `users.full_name` |
+| trailing `analyst` — person? role? queue? | Now `with Arjun Mehta (ANALYST)`, joined from `analysts` |
+| `due scheduled` | `relative_time` returned "scheduled" for a future date. New `time_until()` gives `due in 42m` / `overdue by 2h` |
+| rule codes in SCREAMING_SNAKE | `humanise_rule()` maps each to a sentence: `Unusually large for this customer` |
+| the same rule list printed twice | The alert body states the reasons; the AI verdict no longer repeats them |
+| `(mock mode)` leaked internal state | Removed — the sidebar already reports AI mode |
+
+After:
+
+```
+Blocked: ₹4,50,000.00 to Duty Free Dubai
+
+Imran Qureshi (user_103) attempted ₹4,50,000.00 at Duty Free Dubai in Dubai.
+
+Why: Unusually large for this customer; Rapid burst of transactions;
+Unrecognised device; Impossible travel between locations; Far above typical
+spend for this category.
+
+Risk 100/100 (rules 100, model 62).
+
+Assessment: Consistent with Mule Account Transfer. Recommended action: Hold the
+payment and contact the customer on a known-good number before releasing it.
+```
+
+The two name lookups are **batched**, not per row — the alert feed is the most
+frequently polled endpoint in the console.
+
+### There were two menus
+
+`st.radio` was the real navigation and `nav_menu()` rendered a decorative copy
+beneath it. `nav_menu()` is deleted; the radio is now styled *as* the menu
+(dots hidden, active row washed in the brand colour, counts in the labels).
+There is exactly one menu, and it is the one that works.
+
+### The header icons did nothing
+
+A magnifying glass and a bell, both decorative. The search icon is gone. The
+bell is now a real `st.button` carrying the open-alert count that navigates to
+the Alert Center, with a tooltip naming the count.
+
+### Diagnostics were shown to analysts
+
+`SQL`, `AI simulated`, `ML on`, `Alerts webhook` are developer state and meant
+nothing to an operator. They moved into a **System status** expander alongside
+the API URL, as labelled rows rather than bare pills.
+
+### "Past SLA" was unexplained
+
+The alert filters are now clickable tabs with live counts —
+`Open (9) · Critical (3) · Past SLA (1) · Closed (5) · All (15)` — above a
+caption that defines the term: *the response-time target for the alert's
+severity has elapsed and it is still unresolved (Critical 60 min · High 4 h ·
+Medium 24 h).*
+
+### `&mdash;` rendered literally
+
+The seeded-account descriptions contained the HTML entity `&mdash;`, which then
+passed through `_esc()` and became `&amp;mdash;`. Fixed by using a real `—`
+character in the data. A test asserts neither entity form survives.
+
+### The login screen showed the wrong password
+
+It hardcoded `changeme` while `.env` had `SEED_ANALYST_PASSWORD=financial`. The
+console now reads the value from the environment — **and only prints it when
+the API URL is localhost**, so the same panel on a deployed console is not a
+credential leak.
+
+Also: the login form is centred on a painted stage (layered gradients plus an
+inline SVG grid as a data URI — no external image to fetch or ship), and the
+sidebar toggle carries a CSS tooltip and sits on the same line as the page title.
+
+
+## Fifth review — the bell crash and the navigation rebuild
+
+### Clicking the bell crashed the app
+
+```
+StreamlitWidgetAlreadyInstantiatedError: st.session_state['view'] cannot be
+modified after the widget with that key is instantiated.
+```
+
+The sidebar's `st.radio(key="view")` **owned** that session key. Writing
+`st.session_state["view"] = "Alert Center"` from the bell's click handler was
+therefore illegal — and the handler ran *after* the radio had been created.
+
+Two independent fixes, both now pinned by tests:
+
+1. **Navigation state is ours, not a widget's.** `view` is plain session state
+   written only through `go_to()`. `test_view_is_never_bound_to_a_widget_key`
+   walks the AST of `app.py` and asserts no `key="view"` (or `key="alert_tab"`)
+   exists anywhere.
+2. **Navigation happens in `on_click` callbacks**, which Streamlit runs *before*
+   widgets are instantiated on the next run.
+
+### The radio is gone
+
+Styling a radio to look like navigation still left visible selection circles
+and, worse, bound `view` to a widget. The menu is now a column of
+`st.button`s — the active one rendered `type="primary"` — so there is no radio
+at all and nothing locks the navigation key.
+
+### The alert filter went back to cards
+
+A segmented control replaced the four KPI cards; the cards were better. They
+are back, and now each one *is* the filter: the card renders inside a
+`.kpi-slot`, and the button that follows is pulled up over it
+(`margin-top: -124px; opacity: 0`) so the whole tile is the click target. Focus
+remains visible for keyboard users via `:focus-visible`.
+
+| | |
+|---|---|
+| Tabs | `Open · Critical · Past SLA · Closed`, each showing a live count |
+| Active | rendered as the filled accent card |
+| Selection | `alert_tab` in session state, set via an `on_click` callback |
+
+### Alignment and the login page
+
+- The page title, the sidebar toggle and the bell now share one line:
+  `st.columns(..., vertical_alignment="center")`, the Streamlit header
+  collapsed to zero height, and the title indented by `2.9rem` **only when**
+  the collapsed-sidebar control is floating over that corner.
+- **System status** moved above the profile block in the sidebar.
+- The login card was being pushed off-screen by a `min-height: 68vh` spacer
+  `<div>` rendered *above* the form. The marker is now zero-height and exists
+  solely so the background selector can match; vertical placement comes from
+  `padding-top: 9vh` on the block container.
+
+### A side effect worth keeping
+
+`main()` is now behind `if __name__ == "__main__"`. Streamlit executes the file
+as `__main__`, so the console is unaffected — but the module is importable, which
+is what lets `tests/test_frontend_navigation.py` test the filter logic directly
+instead of only through a rendered app.

@@ -28,6 +28,7 @@ from fastapi.testclient import TestClient
 from app.config import get_settings
 from app.db.base import Base
 from app.db.session import get_engine, reset_engine_cache
+from app.notifications.notifier import reset_notifier_cache
 from app.repositories.base import HistoryPoint, UserHistory, UserProfile
 from app.repositories.factory import reset_repository_cache
 from app.repositories.sql_repository import SqlTransactionRepository
@@ -42,6 +43,7 @@ def _clean_database() -> Iterator[None]:
     reset_engine_cache()
     reset_repository_cache()
     reset_investigator_cache()
+    reset_notifier_cache()
 
     engine = get_engine()
     Base.metadata.drop_all(engine)
@@ -148,3 +150,30 @@ def make_record(now_: datetime, **overrides: object) -> TransactionRecord:
     }
     payload.update(overrides)
     return TransactionRecord(**payload)
+
+
+@pytest.fixture
+def analysts() -> dict[str, str]:
+    """Seed the three baseline console accounts. Returns username -> role."""
+    from app.seed import BASELINE_ANALYSTS, seed_analysts
+
+    seed_analysts(password="test-password")
+    return {username: str(role) for username, _, _, role in BASELINE_ANALYSTS}
+
+
+@pytest.fixture
+def tokens(client, analysts) -> dict[str, str]:
+    """Signed-in bearer tokens for every baseline role."""
+    issued = {}
+    for username in analysts:
+        response = client.post(
+            "/api/v1/auth/login", json={"username": username, "password": "test-password"}
+        )
+        assert response.status_code == 200, response.text
+        issued[username] = response.json()["access_token"]
+    return issued
+
+
+def auth(token: str) -> dict[str, str]:
+    """Authorization header for a bearer token."""
+    return {"Authorization": f"Bearer {token}"}

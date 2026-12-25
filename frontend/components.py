@@ -72,55 +72,51 @@ def sidebar_brand() -> str:
     )
 
 
-def nav_menu(active: str, counts: dict[str, int]) -> str:
-    """The console's single navigation menu — only real destinations."""
-    items = (("Monitoring", "monitoring", None), ("Case Queue", "queue", counts.get("open")))
-    rows = []
-    for label, key, count in items:
-        badge = f'<span class="nav-count">{count}</span>' if count else ""
-        state = " active" if key == active else ""
-        rows.append(f'<div class="nav-item{state}"><span>{_esc(label)}</span>{badge}</div>')
-    return f'<div class="nav-group">Menu</div>{"".join(rows)}'
+def nav_footer(profile: dict[str, Any] | None = None) -> str:
+    """The signed-in analyst. System diagnostics live behind an expander."""
+    profile = profile or {}
+    name = profile.get("full_name") or "Not signed in"
+    role = profile.get("role", "")
+    initials = "".join(part[0] for part in name.split()[:2]).upper() or "?"
 
-
-def nav_footer(health: dict[str, Any] | None) -> str:
-    """Signed-in analyst plus the backend mode indicators."""
-    if health is None:
-        pills = '<span class="tag tag-critical">Backend offline</span>'
-    else:
-        ai_live = health["ai_mode"] == "live"
-        ml_on = health.get("ml_enabled", True)
-        pills = (
-            f'<span class="tag tag-good">{_esc(health["storage_backend"]).upper()}</span>'
-            f'<span class="tag {"tag-good" if ai_live else "tag-muted"}">'
-            f'AI {"live" if ai_live else "simulated"}</span>'
-            f'<span class="tag {"tag-good" if ml_on else "tag-muted"}">'
-            f'ML {"on" if ml_on else "off"}</span>'
-        )
     return (
-        f'<div style="display:flex;flex-wrap:wrap;gap:0.3rem;margin-top:0.9rem">{pills}</div>'
         '<div class="nav-foot">'
-        '  <div class="nav-avatar">AN</div>'
+        f'  <div class="nav-avatar">{_esc(initials)}</div>'
         "  <div>"
-        '    <div class="nav-who">Analyst</div>'
-        '    <div class="nav-mail">analyst@fraudguard.io</div>'
+        f'    <div class="nav-who">{_esc(name)}</div>'
+        f'    <div class="nav-mail">{role_badge(role) if role else ""}</div>'
         "  </div>"
         "</div>"
     )
 
 
-# --------------------------------------------------------------- page header
-def page_head(title: str, subtitle: str, cta: str = "") -> str:
-    """Page title with optional right-hand action."""
-    action = f'<span class="cta">{_esc(cta)} ↗</span>' if cta else ""
-    return (
-        '<div class="page-head">'
-        f'  <div><div class="page-title">{_esc(title)}</div>'
-        f'  <div class="page-sub">{_esc(subtitle)}</div></div>'
-        f'  <div class="head-tools"><span class="icon-btn">⌕</span>'
-        f'  <span class="icon-btn">🔔</span>{action}</div>'
-        "</div>"
+def system_status(health: dict[str, Any] | None) -> str:
+    """Backend diagnostics. Shown inside an expander, not in the analyst's face."""
+    if health is None:
+        return '<span class="tag tag-critical">Backend offline</span>'
+    ai_live = health["ai_mode"] == "live"
+    ml_on = health.get("ml_enabled", True)
+    dispatch = health.get("alerts_dispatch", "log-only")
+    rows = (
+        ("Database", health["storage_backend"].upper(), True),
+        ("AI investigator", "Claude (live)" if ai_live else "Simulated", ai_live),
+        ("ML model", "Active" if ml_on else "Disabled", ml_on),
+        ("Alert delivery", "Webhook" if dispatch == "webhook" else "Log only",
+         dispatch == "webhook"),
+        ("Transactions scored", f"{health['transactions_stored']:,}", True),
     )
+    return "".join(
+        f'<div class="status-row"><span>{_esc(label)}</span>'
+        f'<span class="tag {"tag-good" if good else "tag-muted"}">{_esc(value)}</span></div>'
+        for label, value, good in rows
+    )
+
+
+# --------------------------------------------------------------- page header
+def page_head(title: str, subtitle: str = "") -> str:
+    """Page title block. Actions are real Streamlit widgets, rendered beside it."""
+    sub = f'<div class="page-sub">{_esc(subtitle)}</div>' if subtitle else ""
+    return f'<div class="page-title">{_esc(title)}</div>{sub}'
 
 
 # ------------------------------------------------------------------ KPI card
@@ -132,11 +128,17 @@ def kpi(
     delta_dir: str = "flat",
     foot: str = "",
     primary: bool = False,
+    tone: str = "",
 ) -> str:
-    """One KPI card. `primary` renders the filled accent variant."""
+    """One KPI card.
+
+    `primary` renders the filled accent variant; `tone` ("is-good",
+    "is-warning", "is-critical") colours the left edge bar.
+    """
     delta_html = f'<span class="kpi-delta {delta_dir}">{_esc(delta)}</span>' if delta else ""
+    classes = " ".join(filter(None, ("kpi", "primary" if primary else "", tone)))
     return (
-        f'<div class="kpi{" primary" if primary else ""}">'
+        f'<div class="{classes}">'
         f'  <div class="kpi-icon">{icon}</div>'
         f'  <div class="kpi-label">{_esc(label)}</div>'
         f'  <div class="kpi-row"><span class="kpi-value">{_esc(value)}</span>{delta_html}</div>'
@@ -371,4 +373,99 @@ def empty_state(icon: str, title: str, note: str) -> str:
         f'<div class="empty"><div class="empty-icon">{icon}</div>'
         f'<div class="empty-title">{_esc(title)}</div>'
         f'<div class="empty-note">{_esc(note)}</div></div>'
+    )
+
+
+# ------------------------------------------------------------------- sign-in
+def login_header() -> str:
+    """Branding above the sign-in form."""
+    return (
+        '<div class="login-brand">'
+        '  <div class="nav-logo">FG</div>'
+        "  <div>"
+        '    <div class="login-title">Sign in to FraudGuard</div>'
+        '    <div class="login-note">Compliance monitoring console</div>'
+        "  </div>"
+        "</div>"
+    )
+
+
+def login_hint(accounts: tuple[tuple[str, str, str], ...], password: str) -> str:
+    """Demo credentials panel, shown only on the local seeded build."""
+    rows = "".join(
+        f'<div class="login-acct"><code>{_esc(username)}</code>'
+        f"<span>{_esc(name)} · {_esc(role)}</span></div>"
+        for username, name, role in accounts
+    )
+    footer = (
+        f'All use the password <code>{_esc(password)}</code>'
+        if password
+        else "Use the password set in <code>SEED_ANALYST_PASSWORD</code>."
+    )
+    return (
+        '<div class="login-hint"><b>Demo accounts</b>'
+        f"{rows}"
+        f'<div class="login-pw">{footer}</div>'
+        "</div>"
+    )
+
+
+def role_badge(role: str) -> str:
+    """Coloured badge naming the signed-in role."""
+    return f'<span class="role-badge role-{_esc(role)}">{_esc(role)}</span>'
+
+
+def readonly_banner(role: str) -> str:
+    """Explains, once, why the action buttons are absent."""
+    return (
+        '<div class="readonly-banner">👁 '
+        f"Signed in as <b>&nbsp;{_esc(role)}&nbsp;</b> &mdash; read-only. "
+        "You can review every case and alert, but only an ANALYST or ADMIN "
+        "may approve, block, or action an alert.</div>"
+    )
+
+
+# -------------------------------------------------------------------- alerts
+_SEVERITY_TAG = {"CRITICAL": "tag-critical", "HIGH": "tag-warning", "MEDIUM": "tag-info"}
+_ALERT_STATUS_TAG = {"OPEN": "tag-critical", "ACKNOWLEDGED": "tag-warning", "CLOSED": "tag-good"}
+
+
+def alert_headline(alert: dict[str, Any]) -> str:
+    """One-line summary used as an alert row header.
+
+    Names the customer and, when assigned, the analyst who owns it - the raw
+    ids and bare usernames that preceded this told an analyst nothing.
+    """
+    from frontend.formatting import relative_time, time_until
+
+    severity = _SEVERITY_TAG.get(alert["severity"], "tag-muted")
+    state = _ALERT_STATUS_TAG.get(alert["status"], "tag-muted")
+
+    if alert["status"] == "CLOSED":
+        sla = '<span class="sla-done">resolved</span>'
+    elif alert["is_overdue"]:
+        sla = f'<span class="sla-breach">{_esc(time_until(alert["sla_due_at"]))}</span>'
+    else:
+        sla = f'<span class="sla-ok">due {_esc(time_until(alert["sla_due_at"]))}</span>'
+
+    owner = ""
+    if alert.get("assigned_to"):
+        who = alert.get("assigned_to_name") or alert["assigned_to"]
+        role = alert.get("assigned_to_role")
+        owner = (
+            f'<span class="alert-meta">with <b>{_esc(who)}</b>'
+            f'{f" ({_esc(role)})" if role else ""}</span>'
+        )
+
+    customer = alert.get("customer_name") or alert["user_id"]
+    return (
+        '<div class="alert-row">'
+        f'  <span class="tag {severity}">{_esc(alert["severity"])}</span>'
+        f'  <span class="tag {state}">{_esc(alert["status"])}</span>'
+        f'  <span class="alert-title">{_esc(alert["title"])}</span>'
+        f'  <span class="alert-meta"><b>{_esc(customer)}</b> &middot; '
+        f'risk {alert["risk_score"]} &middot; '
+        f'{_esc(relative_time(alert["created_at"]))}</span>'
+        f"  {owner}{sla}"
+        "</div>"
     )

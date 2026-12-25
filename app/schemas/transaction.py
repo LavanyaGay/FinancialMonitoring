@@ -107,12 +107,16 @@ class TransactionListResponse(BaseModel):
 
 
 class ResolveRequest(BaseModel):
-    """Analyst override of an automated decision."""
+    """Analyst override of an automated decision.
+
+    There is deliberately no `resolved_by` field. The actor is taken from the
+    verified bearer token, so the audit trail records who the server
+    authenticated rather than whatever name the caller typed.
+    """
 
     model_config = ConfigDict(str_strip_whitespace=True)
 
     decision: CaseStatus
-    resolved_by: str = Field(default="analyst", min_length=1, max_length=64)
     note: str | None = Field(default=None, max_length=1000)
 
     @field_validator("decision")
@@ -140,4 +144,5 @@ class HealthResponse(BaseModel):
     ai_mode: str
     model: str
     ml_enabled: bool
+    alerts_dispatch: str
     transactions_stored: int

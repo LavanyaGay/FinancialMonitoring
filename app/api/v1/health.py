@@ -26,5 +26,6 @@ def health(
         ai_mode=get_investigator().mode,
         model=settings.anthropic_model,
         ml_enabled=ML_AVAILABLE,
+        alerts_dispatch="webhook" if settings.alerts_dispatch_enabled else "log-only",
         transactions_stored=repository.count(),
     )

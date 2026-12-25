@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 from datetime import UTC, datetime, timedelta
 
-from app.domain.enums import CaseStatus, Decision, FraudTypology
+from app.domain.enums import AnalystRole, CaseStatus, Decision, FraudTypology
 from app.repositories.base import TransactionRepository
 from app.schemas.transaction import TransactionRecord
 
@@ -18,11 +18,21 @@ logger = logging.getLogger(__name__)
 
 SEED_SUMMARY = "Seeded baseline transaction representing normal user behaviour."
 
-# (user_id, home_location, device_id, average amount, merchant, category)
-BASELINE_USERS: tuple[tuple[str, str, str, float, str, str], ...] = (
-    ("user_101", "Mumbai", "device_mum_01", 2400.0, "BigBazaar Mumbai", "groceries"),
-    ("user_102", "Bengaluru", "device_blr_07", 1650.0, "Swiggy Bengaluru", "food_delivery"),
-    ("user_103", "Chennai", "device_chn_03", 3100.0, "Croma Chennai", "electronics"),
+# (user_id, full name, home_location, device_id, average amount, merchant, category)
+BASELINE_USERS: tuple[tuple[str, str, str, str, float, str, str], ...] = (
+    ("user_101", "Rohan Sharma", "Mumbai", "device_mum_01", 2400.0,
+     "BigBazaar Mumbai", "groceries"),
+    ("user_102", "Divya Nair", "Bengaluru", "device_blr_07", 1650.0,
+     "Swiggy Bengaluru", "food_delivery"),
+    ("user_103", "Imran Qureshi", "Chennai", "device_chn_03", 3100.0,
+     "Croma Chennai", "electronics"),
+)
+
+# (username, full name, email, role)
+BASELINE_ANALYSTS: tuple[tuple[str, str, str, AnalystRole], ...] = (
+    ("admin", "Priya Raman", "priya.raman@fraudguard.io", AnalystRole.ADMIN),
+    ("analyst", "Arjun Mehta", "arjun.mehta@fraudguard.io", AnalystRole.ANALYST),
+    ("viewer", "Neha Shah", "neha.shah@fraudguard.io", AnalystRole.VIEWER),
 )
 
 _HISTORY_DAYS = 10
@@ -82,8 +92,8 @@ def seed_baseline(repository: TransactionRepository, *, force: bool = False) -> 
     now = datetime.now(UTC)
     written = 0
 
-    for user_id, location, device_id, average, merchant, category in BASELINE_USERS:
-        repository.ensure_user(user_id, location)
+    for user_id, full_name, location, device_id, average, merchant, category in BASELINE_USERS:
+        repository.ensure_user(user_id, location, full_name=full_name)
         for record in _baseline_records(
             user_id, location, device_id, average, merchant, category, now
         ):
@@ -92,3 +102,34 @@ def seed_baseline(repository: TransactionRepository, *, force: bool = False) -> 
 
     logger.info("Seeded %d baseline transactions across %d users", written, len(BASELINE_USERS))
     return written
+
+
+def seed_analysts(password: str | None = None) -> int:
+    """Create the baseline console operators. Returns how many were added.
+
+    Idempotent: existing usernames are left alone, so re-running never resets a
+    password that has been changed.
+    """
+    from app.config import get_settings
+    from app.repositories.analyst_repository import AnalystRepository
+    from app.security import hash_password
+
+    repository = AnalystRepository()
+    secret = password or get_settings().seed_analyst_password
+    created = 0
+
+    for username, full_name, email, role in BASELINE_ANALYSTS:
+        if repository.get(username) is not None:
+            continue
+        repository.create(
+            username=username,
+            full_name=full_name,
+            email=email,
+            password_hash=hash_password(secret),
+            role=role,
+        )
+        created += 1
+
+    if created:
+        logger.info("Seeded %d analyst accounts", created)
+    return created

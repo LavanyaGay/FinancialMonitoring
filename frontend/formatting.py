@@ -92,3 +92,30 @@ def short_id(value: str, width: int = 18) -> str:
 def latency(ms: float) -> str:
     """Scoring latency with sensible precision."""
     return f"{ms:.0f} ms" if ms >= 10 else f"{ms:.1f} ms"
+
+
+def time_until(value: str | datetime, *, now: datetime | None = None) -> str:
+    """How long until a deadline: in 42m · in 3h · overdue by 2h.
+
+    `relative_time` answers "how long ago"; a future timestamp there returned
+    the unhelpful word "scheduled", which rendered as "due scheduled" on the
+    SLA badge.
+    """
+    moment = parse_timestamp(value)
+    reference = now or datetime.now(UTC)
+    seconds = (moment - reference).total_seconds()
+
+    if seconds < 0:
+        return f"overdue by {_span(-seconds)}"
+    if seconds < 60:
+        return "due now"
+    return f"in {_span(seconds)}"
+
+
+def _span(seconds: float) -> str:
+    """Compact duration: 45m, 3h, 2d."""
+    if seconds < 3600:
+        return f"{int(seconds // 60)}m"
+    if seconds < 86_400:
+        return f"{int(seconds // 3600)}h"
+    return f"{int(seconds // 86_400)}d"

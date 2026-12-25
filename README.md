@@ -5,8 +5,8 @@ an **Isolation Forest anomaly model**, and a **Claude-powered Tier-2
 investigator**, with a compliance analyst dashboard for reviewing and
 overriding flagged cases.
 
-![tests](https://img.shields.io/badge/tests-225%20passed-brightgreen)
-![coverage](https://img.shields.io/badge/coverage-97%25-brightgreen)
+![tests](https://img.shields.io/badge/tests-322%20passed-brightgreen)
+![coverage](https://img.shields.io/badge/coverage-92%25-brightgreen)
 ![lint](https://img.shields.io/badge/ruff-clean-brightgreen)
 ![sonarqube](https://img.shields.io/badge/SonarQube-A%20A%20A%20·%200%20issues-brightgreen)
 ![python](https://img.shields.io/badge/python-3.11%2B-blue)
@@ -103,6 +103,48 @@ Measured against a live server:
 | Account takeover | 90 | 63 | 100 | `BLOCK` | + `NEW_DEVICE` |
 
 38 transactions → 3 AI invocations, **2.44 ms average latency**.
+
+---
+
+## Who can do what
+
+The console requires a sign-in. **The audit trail records the authenticated
+username, never a value supplied by the caller**, so it cannot be forged.
+
+| Account | Role | May approve / block | May action alerts |
+|---|---|---|---|
+| `admin` | ADMIN | yes | yes |
+| `analyst` | ANALYST | yes | yes |
+| `viewer` | VIEWER | **no** — read-only | **no** |
+
+All three are seeded with the password from `SEED_ANALYST_PASSWORD`
+(`changeme` by default; this install uses the value in your `.env`). A VIEWER sees every case and alert but gets no action
+buttons, and the API returns **403** if one is attempted directly.
+
+```
+POST /api/v1/auth/login   -> {"access_token": "...", "analyst": {...}}
+Authorization: Bearer <token>
+```
+
+## Alerts
+
+Every `REVIEW` and `BLOCK` raises an alert with a severity and an SLA clock:
+
+| Severity | Raised for | Default SLA |
+|---|---|---|
+| `CRITICAL` | any `BLOCK` | 60 min |
+| `HIGH` | `REVIEW` at risk ≥ 60 | 4 h |
+| `MEDIUM` | `REVIEW` below 60 | 24 h |
+
+Alerts are always logged. Set `ALERT_WEBHOOK_URL` and each one is also POSTed
+there as JSON. **Delivery never blocks scoring** — a webhook outage records the
+alert with `dispatched: false` rather than failing the transaction.
+
+```
+GET  /api/v1/alerts?status=OPEN
+POST /api/v1/alerts/{id}/acknowledge
+POST /api/v1/alerts/{id}/close
+```
 
 ---
 

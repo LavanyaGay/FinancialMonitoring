@@ -13,7 +13,7 @@ import sys
 from app.config import get_settings
 from app.logging_setup import configure_logging
 from app.repositories.factory import get_repository
-from app.seed import seed_baseline
+from app.seed import seed_analysts, seed_baseline
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -31,9 +31,11 @@ def main(argv: list[str] | None = None) -> int:
 
     repository = get_repository()
     written = seed_baseline(repository, force=args.force)
+    analysts = seed_analysts()
 
     print(f"Backend          : {settings.storage_backend}")
     print(f"Rows written     : {written}")
+    print(f"Analysts created : {analysts}")
     print(f"Total stored     : {repository.count()}")
     return 0
 

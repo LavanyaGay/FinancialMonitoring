@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+from tests.conftest import auth
+
 SCORE_URL = "/api/v1/transactions/score"
 LIST_URL = "/api/v1/transactions"
 
@@ -87,33 +89,37 @@ def test_list_endpoint_validates_limit(client):
     assert client.get(f"{LIST_URL}?limit=5000").status_code == 422
 
 
-def test_resolve_applies_an_analyst_override(client):
+def test_resolve_applies_an_analyst_override(client, tokens):
     client.post(SCORE_URL, json=_payload(transaction_id="resolve_me"))
 
     response = client.post(
         f"{LIST_URL}/resolve_me/resolve",
-        json={"decision": "BLOCKED", "resolved_by": "alice", "note": "confirmed fraud"},
+        json={"decision": "BLOCKED", "note": "confirmed fraud"},
+        headers=auth(tokens["analyst"]),
     )
 
     assert response.status_code == 200
     body = response.json()
     assert body["status"] == "BLOCKED"
-    assert body["resolved_by"] == "alice"
+    # The actor comes from the token, never the request body.
+    assert body["resolved_by"] == "analyst"
 
 
-def test_resolve_unknown_transaction_returns_404(client):
+def test_resolve_unknown_transaction_returns_404(client, tokens):
     response = client.post(
         f"{LIST_URL}/does_not_exist/resolve",
-        json={"decision": "APPROVED", "resolved_by": "alice"},
+        json={"decision": "APPROVED"},
+        headers=auth(tokens["analyst"]),
     )
     assert response.status_code == 404
 
 
-def test_resolve_rejects_non_manual_status(client):
+def test_resolve_rejects_non_manual_status(client, tokens):
     client.post(SCORE_URL, json=_payload(transaction_id="bad_status"))
     response = client.post(
         f"{LIST_URL}/bad_status/resolve",
-        json={"decision": "AUTO_APPROVED", "resolved_by": "alice"},
+        json={"decision": "AUTO_APPROVED"},
+        headers=auth(tokens["analyst"]),
     )
     assert response.status_code == 422
 
