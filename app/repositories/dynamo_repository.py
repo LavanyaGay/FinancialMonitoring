@@ -139,6 +139,31 @@ class DynamoTransactionRepository(TransactionRepository):
             }
         )
 
+    def list_customers(self) -> list[UserProfile]:
+        # Customers are the PROFILE rows. This scan paginates: the customer
+        # list is small, but a truncated one would silently drop names from
+        # the console's picker rather than fail.
+        profiles: list[UserProfile] = []
+        kwargs: dict[str, object] = {
+            "FilterExpression": Attr("timestamp").eq(_USER_PROFILE_SORT_KEY)
+        }
+        while True:
+            response = self._table.scan(**kwargs)
+            profiles.extend(
+                UserProfile(
+                    user_id=item["user_id"],
+                    full_name=item.get("full_name") or f"Customer {item['user_id']}",
+                    home_location=item.get("home_location", ""),
+                )
+                for item in response.get("Items", [])
+            )
+            cursor = response.get("LastEvaluatedKey")
+            if not cursor:
+                break
+            kwargs["ExclusiveStartKey"] = cursor
+        profiles.sort(key=lambda profile: profile.full_name)
+        return profiles
+
     def get_user_history(self, user_id: str, limit: int) -> UserHistory:
         response = self._table.query(
             KeyConditionExpression=Key("user_id").eq(user_id),

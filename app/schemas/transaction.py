@@ -106,6 +106,25 @@ class TransactionListResponse(BaseModel):
     transactions: list[TransactionRecord]
 
 
+class CustomerProfile(BaseModel):
+    """A monitored customer, as the console's picker needs them."""
+
+    user_id: str
+    full_name: str
+    home_location: str
+
+    @property
+    def label(self) -> str:
+        """Name first, id second - the analyst recognises the name."""
+        return f"{self.full_name} ({self.user_id})"
+
+
+class CustomerListResponse(BaseModel):
+    """Every monitored customer."""
+
+    customers: list[CustomerProfile]
+
+
 class ResolveRequest(BaseModel):
     """Analyst override of an automated decision.
 

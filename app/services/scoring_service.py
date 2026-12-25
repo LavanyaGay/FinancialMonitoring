@@ -26,6 +26,7 @@ from app.domain.constants import (
 from app.domain.enums import CaseStatus, Decision, FraudTypology, RuleCode
 from app.repositories.base import TransactionRepository
 from app.schemas.transaction import (
+    CustomerProfile,
     KpiSummary,
     TransactionRecord,
     TransactionRequest,
@@ -175,6 +176,17 @@ class ScoringService:
     def list_transactions(self, limit: int = 200) -> list[TransactionRecord]:
         """Return processed transactions, newest first."""
         return self._repository.list_transactions(limit=limit)
+
+    def list_customers(self) -> list[CustomerProfile]:
+        """Monitored customers, for the console's customer picker."""
+        return [
+            CustomerProfile(
+                user_id=profile.user_id,
+                full_name=profile.full_name,
+                home_location=profile.home_location,
+            )
+            for profile in self._repository.list_customers()
+        ]
 
     def build_kpis(self, records: list[TransactionRecord]) -> KpiSummary:
         """Aggregate dashboard KPIs over the supplied records."""

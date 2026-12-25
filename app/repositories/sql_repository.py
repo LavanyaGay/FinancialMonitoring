@@ -78,6 +78,18 @@ class SqlTransactionRepository(TransactionRepository):
         )
         session.flush()
 
+    def list_customers(self) -> list[UserProfile]:
+        with session_scope() as session:
+            rows = session.scalars(select(User).order_by(User.full_name)).all()
+            return [
+                UserProfile(
+                    user_id=row.user_id,
+                    full_name=row.full_name,
+                    home_location=row.home_location,
+                )
+                for row in rows
+            ]
+
     def get_user_history(self, user_id: str, limit: int) -> UserHistory:
         with session_scope() as session:
             user = session.get(User, user_id)

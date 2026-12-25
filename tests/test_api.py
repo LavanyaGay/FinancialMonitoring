@@ -149,3 +149,33 @@ def test_account_takeover_scenario_escalates(client):
     assert body["rule_score"] >= 40
     assert body["ai_invoked"] is True
     assert body["decision"] in {"REVIEW", "BLOCK"}
+
+
+# ------------------------------------------------------------------ customers
+# The suite starts with an empty store (SEED_ON_STARTUP=false), so these seed
+# the baseline explicitly rather than depending on startup side effects.
+def test_customers_endpoint_carries_names_not_just_ids(client):
+    from app.repositories.sql_repository import SqlTransactionRepository
+    from app.seed import seed_baseline
+
+    seed_baseline(SqlTransactionRepository())
+
+    response = client.get("/api/v1/customers")
+    assert response.status_code == 200
+
+    by_id = {c["user_id"]: c for c in response.json()["customers"]}
+    assert by_id["user_101"]["full_name"] == "Rohan Sharma"
+    assert by_id["user_101"]["home_location"] == "Mumbai"
+
+
+def test_customers_are_returned_in_name_order(client):
+    from app.repositories.sql_repository import SqlTransactionRepository
+    from app.seed import seed_baseline
+
+    seed_baseline(SqlTransactionRepository())
+    names = [c["full_name"] for c in client.get("/api/v1/customers").json()["customers"]]
+    assert names == sorted(names)
+
+
+def test_customers_endpoint_is_empty_rather_than_erroring_on_a_fresh_store(client):
+    assert client.get("/api/v1/customers").json()["customers"] == []

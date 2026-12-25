@@ -140,3 +140,16 @@ def test_pending_review_ids(repository, now):
         make_record(now, transaction_id="p2", status=CaseStatus.AUTO_APPROVED)
     )
     assert repository.pending_review_ids() == ["p1"]
+
+
+def test_list_customers_is_ordered_by_name(repository):
+    repository.ensure_user("user_zz", "Pune", full_name="Zara Khan")
+    repository.ensure_user("user_aa", "Mumbai", full_name="Aarav Shah")
+    names = [customer.full_name for customer in repository.list_customers()]
+    assert names.index("Aarav Shah") < names.index("Zara Khan")
+
+
+def test_list_customers_carries_the_home_location(repository):
+    repository.ensure_user("user_bb", "Kochi", full_name="Meera Pillai")
+    found = next(c for c in repository.list_customers() if c.user_id == "user_bb")
+    assert found.home_location == "Kochi"

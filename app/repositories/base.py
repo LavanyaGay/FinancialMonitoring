@@ -64,6 +64,14 @@ class TransactionRepository(ABC):
         """
 
     @abstractmethod
+    def list_customers(self) -> list[UserProfile]:
+        """Every monitored customer, ordered by name.
+
+        The console needs names, not ids: an analyst picks "Rohan Sharma",
+        not "user_101".
+        """
+
+    @abstractmethod
     def get_user_history(self, user_id: str, limit: int) -> UserHistory:
         """Return the aggregated history used for rule evaluation."""
 

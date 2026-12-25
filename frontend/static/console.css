@@ -30,22 +30,35 @@
   --r-md: 12px;
   --r-lg: 16px;
   --shadow: 0 1px 2px rgba(16,24,40,0.04), 0 1px 3px rgba(16,24,40,0.06);
+  /* The header band the toggle, page title and bell all share. */
+  --header-top: 0.75rem;
+  --header-band: 44px;
+  /* Content padding (--header-top) plus the vertical block's 16px gap, which
+     is what separates the toggle from the title's first line. Measured, not
+     guessed: it puts the toggle's centre on the title's centre. */
+  --toggle-top: 1.8rem;
 }
 
 /* ---------- Streamlit shell ---------- */
 /* Hide the menu and deploy button, but keep the header element itself: it
    carries the sidebar collapse/expand control. Collapsing the header entirely
    both clipped the page title and left no way to reopen the sidebar. */
-#MainMenu, footer { visibility: hidden; height: 0; }
-[data-testid="stToolbarActions"], [data-testid="stDecoration"] { display: none; }
+/* Address Streamlit by current testid, not by legacy id or an old testid:
+   renamed hooks fail silently, leaving dead rules that look correct. */
+footer { visibility: hidden; height: 0; }
+[data-testid="stMainMenu"], [data-testid="stToolbarActions"],
+[data-testid="stDecoration"], [data-testid="stAppDeployButton"],
+[data-testid="stStatusWidget"] { display: none !important; }
 /* Collapsed to nothing so the page title starts level with the sidebar
    toggle. The element stays in the DOM - it carries that toggle. */
 header[data-testid="stHeader"] { background: transparent; height: 0; min-height: 0; }
 .stApp { background: var(--plane); }
-.block-container { padding: 0.6rem 1.8rem 3rem; max-width: 1560px; }
+.block-container { padding: var(--header-top) 1.8rem 3rem; max-width: 1560px; }
 
-/* Keep the sidebar toggle visible and legible against the light plane. */
-[data-testid="stSidebarCollapsedControl"] button,
+/* Keep the sidebar toggle visible and legible against the light plane.
+   stExpandSidebarButton carries the testid on the <button> itself; the
+   in-sidebar collapse control wraps one. */
+[data-testid="stExpandSidebarButton"],
 [data-testid="stSidebarCollapseButton"] button {
   background: var(--surface); border: 1px solid var(--border);
   border-radius: 9px; color: var(--ink-2);
@@ -385,10 +398,9 @@ div[data-testid="stMetricValue"] { font-size: 1.15rem; font-weight: 680; }
 
 section[data-testid="stSidebar"] .stButton { margin-top: 0.9rem; }
 
-/* Sidebar collapse control: tooltip + alignment with the page title. */
-[data-testid="stSidebarCollapsedControl"],
-[data-testid="stSidebarCollapseButton"] { position: relative; }
-[data-testid="stSidebarCollapsedControl"] button::after,
+/* Sidebar toggle: hover tooltip naming what it does. */
+[data-testid="stSidebarCollapseButton"] button { position: relative; }
+[data-testid="stExpandSidebarButton"]::after,
 [data-testid="stSidebarCollapseButton"] button::after {
   content: "Toggle menu";
   position: absolute; left: calc(100% + 8px); top: 50%; transform: translateY(-50%);
@@ -396,19 +408,19 @@ section[data-testid="stSidebar"] .stButton { margin-top: 0.9rem; }
   padding: 0.2rem 0.45rem; border-radius: 5px; white-space: nowrap;
   opacity: 0; pointer-events: none; transition: opacity 0.12s ease; z-index: 100;
 }
-[data-testid="stSidebarCollapsedControl"] button:hover::after,
+[data-testid="stExpandSidebarButton"]:hover::after,
 [data-testid="stSidebarCollapseButton"] button:hover::after { opacity: 1; }
 
 
 /* ---------- Notification bell ---------- */
 /* A real button, not decoration: it carries the open-alert count and opens
    the Alert Center. The search icon it sat beside did nothing and is gone. */
-.bell-wrap .stButton button {
+div[data-testid="stColumn"]:has(.page-title-row) + div[data-testid="stColumn"] .stButton button {
   position: relative; border-radius: 10px; border: 1px solid var(--border);
   background: var(--surface); font-size: 0.95rem; padding: 0.35rem 0.7rem;
   font-weight: 600;
 }
-.bell-wrap .stButton button:hover { border-color: var(--brand); color: var(--brand); }
+div[data-testid="stColumn"]:has(.page-title-row) + div[data-testid="stColumn"] .stButton button:hover { border-color: var(--brand); color: var(--brand); }
 
 /* ---------- Login page ---------- */
 /* Self-contained background: layered gradients plus an inline SVG grid, so
@@ -481,11 +493,22 @@ div[data-testid="stElementContainer"]:has(.kpi-slot)
   outline: 2px solid var(--brand); outline-offset: -2px; border-radius: var(--r-lg);
 }
 
-/* ---------- Page title / sidebar toggle / bell on one line ---------- */
 /* ---------- Title / toggle / bell on one line ---------- */
-/* Pull the content area up so the title row starts level with the sidebar
-   toggle, which Streamlit pins near the top of the viewport. */
-[data-testid="stSidebarCollapsedControl"] { top: 0.7rem; }
+/* Aligned by construction, not by a tuned offset. The collapsed header has
+   zero height, so the title row is the first thing in the content area: give
+   the content area and the fixed toggle the SAME top offset and the SAME band
+   height, and all three land on one line whatever the title's font metrics. */
+[data-testid="stExpandSidebarButton"] {
+  position: fixed !important;
+  top: var(--toggle-top) !important;
+  left: 1.8rem !important;
+  width: 36px; height: 36px; padding: 0; margin: 0;
+  display: flex !important; align-items: center; justify-content: center;
+  box-shadow: var(--shadow); z-index: 60;
+}
+[data-testid="stExpandSidebarButton"]:hover {
+  background: var(--plane); color: var(--ink); border-color: var(--brand);
+}
 
 .page-title-row {
   display: flex; flex-direction: column; justify-content: center;
@@ -493,18 +516,21 @@ div[data-testid="stElementContainer"]:has(.kpi-slot)
      "center") sets align-items:center on the column, which on a column-
      direction flex box centres children HORIZONTALLY too. */
   align-items: flex-start !important;
-  text-align: left; width: 100%; min-height: 46px;
+  text-align: left; width: 100%; min-height: var(--header-band);
 }
 .page-title-row .page-title, .page-title-row .page-sub { width: 100%; text-align: left; }
 
 /* When the sidebar is collapsed its expand control floats over the top-left
    of the content, so the title indents to clear it. */
-.stApp:has([data-testid="stSidebarCollapsedControl"]) .page-title-row { padding-left: 2.9rem; }
+.stApp:has([data-testid="stExpandSidebarButton"]) .page-title-row { padding-left: 3rem; }
 
-.bell-wrap { display: flex; justify-content: flex-end; align-items: center; min-height: 46px; }
-.bell-wrap .stButton button { margin: 0; }
+/* The bell lives alone in the column beside the title - name that column
+   rather than wrapping the button in a div it would never actually be in. */
+div[data-testid="stColumn"]:has(.page-title-row) + div[data-testid="stColumn"] .stButton
+  { margin: 0; display: flex; justify-content: flex-end; }
 
 /* Streamlit centres the children of a vertical_alignment="center" column.
    Force the two header columns back to full-width, left-aligned content. */
 div[data-testid="stColumn"]:has(.page-title-row) > div,
-div[data-testid="stColumn"]:has(.bell-wrap) > div { width: 100%; align-items: stretch; }
+div[data-testid="stColumn"]:has(.page-title-row) + div[data-testid="stColumn"] > div
+  { width: 100%; align-items: flex-end; }

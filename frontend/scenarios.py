@@ -26,6 +26,10 @@ class Scenario:
     icon: str
     description: str
     expected: str
+    # How many transactions one click posts. Declared rather than derived:
+    # builders mint fresh ids and timestamps, so calling one just to count
+    # would burn a transaction id per render.
+    posts: int = 1
     builder: Any = field(repr=False, default=None)
 
     def build(self) -> list[dict[str, Any]]:
@@ -139,6 +143,7 @@ SCENARIOS: tuple[Scenario, ...] = (
         icon="⚡",
         description="Four low-value transactions in under a minute.",
         expected="REVIEW / BLOCK",
+        posts=4,
         builder=_velocity_attack,
     ),
     Scenario(
@@ -147,6 +152,7 @@ SCENARIOS: tuple[Scenario, ...] = (
         icon="✈️",
         description="Chennai then Dubai, three minutes apart.",
         expected="REVIEW / BLOCK",
+        posts=2,
         builder=_impossible_travel,
     ),
 )

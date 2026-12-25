@@ -81,10 +81,17 @@ class _FakeTable:
     def scan(self, **kwargs: Any) -> dict[str, Any]:
         values = list(self.items.values())
         if "FilterExpression" in kwargs:
-            # Only the "timestamp != PROFILE" filter is used by the repository.
+            # Honour the operator. Hardcoding "!=" here silently inverted an
+            # eq() filter, so a scan that should have matched PROFILE rows
+            # returned every row except them - and the test still passed.
             parts = kwargs["FilterExpression"].get_expression()
-            attribute, excluded = parts["values"][0].name, parts["values"][1]
-            values = [item for item in values if item.get(attribute) != excluded]
+            attribute, wanted = parts["values"][0].name, parts["values"][1]
+            matches = (
+                (lambda item: item.get(attribute) == wanted)
+                if parts["operator"] == "="
+                else (lambda item: item.get(attribute) != wanted)
+            )
+            values = [item for item in values if matches(item)]
         if kwargs.get("Select") == "COUNT":
             return {"Count": len(values)}
         limit = kwargs.get("Limit")
@@ -254,3 +261,23 @@ def test_factory_does_not_import_sqlalchemy_eagerly():
     }
     assert not any("sql_repository" in name for name in module_level)
     assert not any("dynamo_repository" in name for name in module_level)
+
+
+# --------------------------------------------------------------- customers
+def test_list_customers_returns_only_profile_rows(dynamo, now):
+    dynamo.ensure_user("user_102", "Bengaluru", full_name="Divya Nair")
+    dynamo.ensure_user("user_101", "Mumbai", full_name="Rohan Sharma")
+    dynamo.save_transaction(make_record(now, transaction_id="t1"))
+
+    customers = dynamo.list_customers()
+    assert [c.user_id for c in customers] == ["user_102", "user_101"]  # by name
+    assert [c.full_name for c in customers] == ["Divya Nair", "Rohan Sharma"]
+
+
+def test_list_customers_falls_back_to_the_id_when_unnamed(dynamo):
+    dynamo.ensure_user("user_900", "Pune")
+    assert dynamo.list_customers()[0].full_name == "Customer user_900"
+
+
+def test_list_customers_is_empty_when_nothing_is_seeded(dynamo):
+    assert dynamo.list_customers() == []

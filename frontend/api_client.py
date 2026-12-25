@@ -87,6 +87,10 @@ class MonitoringApiClient:
         """Fetch the transaction feed plus KPI roll-up."""
         return self._request("GET", f"/transactions?limit={limit}")
 
+    def customers(self) -> dict[str, Any]:
+        """Monitored customers, for the customer picker."""
+        return self._request("GET", "/customers")
+
     def resolve(
         self, transaction_id: str, decision: str, note: str | None = None
     ) -> dict[str, Any]:

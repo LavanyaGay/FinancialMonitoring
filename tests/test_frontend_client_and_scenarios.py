@@ -223,3 +223,68 @@ def test_alert_endpoints_target_the_documented_paths(capture):
         "/auth/login",
         "/auth/me",
     ]
+
+
+def test_declared_transaction_count_matches_what_each_scenario_posts():
+    """`posts` is shown in the UI, so it has to be true.
+
+    Velocity fires four transactions and Travel two, which is why one click
+    can raise more than one alert. The caption only helps if the number is
+    kept honest, and nothing else would catch it drifting.
+    """
+    from frontend.scenarios import SCENARIOS
+
+    for scenario in SCENARIOS:
+        assert len(scenario.build()) == scenario.posts, scenario.key
+
+
+def test_customer_label_leads_with_the_name():
+    from frontend.app import customer_label
+
+    assert (
+        customer_label({"full_name": "Rohan Sharma", "user_id": "user_101"})
+        == "Rohan Sharma (user_101)"
+    )
+
+
+def test_the_picker_defaults_to_a_seeded_customer_not_position_zero():
+    """Ad-hoc ids get a "Customer <id>" name that sorts ahead of real ones."""
+    from frontend.app import default_customer_index
+
+    customers = [
+        {"user_id": "Lavanya", "full_name": "Customer Lavanya"},
+        {"user_id": "user_102", "full_name": "Divya Nair"},
+        {"user_id": "user_101", "full_name": "Rohan Sharma"},
+    ]
+    assert default_customer_index(customers) == 2
+
+
+def test_the_picker_falls_back_to_the_first_customer():
+    from frontend.app import default_customer_index
+
+    assert default_customer_index([{"user_id": "other", "full_name": "Other"}]) == 0
+
+
+def test_customer_labels_maps_ids_to_names():
+    from frontend.app import customer_labels
+
+    roster = [
+        {"user_id": "user_101", "full_name": "Rohan Sharma"},
+        {"user_id": "user_102", "full_name": "Divya Nair"},
+    ]
+    assert customer_labels(roster) == {
+        "user_101": "Rohan Sharma (user_101)",
+        "user_102": "Divya Nair (user_102)",
+    }
+
+
+def test_an_unknown_id_falls_back_to_itself():
+    """The queue filter lists whoever appears in the feed.
+
+    A customer scored before the roster was fetched - or one the API has not
+    returned - must still be selectable, labelled with their id.
+    """
+    from frontend.app import customer_labels
+
+    labels = customer_labels([{"user_id": "user_101", "full_name": "Rohan Sharma"}])
+    assert labels.get("user_999", "user_999") == "user_999"

@@ -37,6 +37,8 @@ DEFAULT_API = os.getenv("API_BASE_URL", "http://localhost:8000")
 OPEN_STATUSES = ("PENDING_REVIEW", "AUTO_BLOCKED")
 RESOLVED_STATUSES = ("APPROVED", "BLOCKED")
 FEED_LIMIT = 500
+# Seeded customer with a full behavioural baseline - the useful default.
+DEFAULT_CUSTOMER = "user_101"
 
 # (username, full name, what the role may do)
 SEEDED_ACCOUNTS = (
@@ -135,10 +137,17 @@ def load_alerts(base_url: str, token: str) -> dict[str, Any]:
     return MonitoringApiClient(base_url, token=token).alerts(limit=FEED_LIMIT)
 
 
+@st.cache_data(ttl=60, show_spinner=False)
+def load_customers(base_url: str) -> list[dict[str, Any]]:
+    """Monitored customers. Cached longer than the feed - the roster is stable."""
+    return MonitoringApiClient(base_url).customers()["customers"]
+
+
 def refresh() -> None:
     """Drop cached reads so the next render reflects new writes."""
     load_feed.clear()
     load_alerts.clear()
+    load_customers.clear()
 
 
 def page_header(title: str, subtitle: str, open_alerts: int) -> None:
@@ -157,7 +166,10 @@ def page_header(title: str, subtitle: str, open_alerts: int) -> None:
         with left:
             ui.write(f'<div class="page-title-row">{ui.page_head(title, subtitle)}</div>')
         with right:
-            ui.write('<div class="bell-wrap">')
+            # No wrapper div around the button: st.markdown and st.button land
+            # in separate element containers, so a "wrapper" is really an empty
+            # sibling that inflates this column and shoves the title off-line.
+            # The button is styled through the column instead - see console.css.
             st.button(
                 f"🔔 {open_alerts}" if open_alerts else "🔔",
                 key=f"bell_{title}",
@@ -170,7 +182,6 @@ def page_header(title: str, subtitle: str, open_alerts: int) -> None:
                     else "No open alerts"
                 ),
             )
-            ui.write("</div>")
 
     # Toasts render *after* the header: emitted before it, they pushed the page
     # title down and out of line with the sidebar toggle.
@@ -412,11 +423,60 @@ def render_rail(feed: dict[str, Any], groups: dict[str, list]) -> None:
 
 
 # ---------------------------------------------------------------- simulator
+def customer_roster() -> list[dict[str, Any]]:
+    """The customer list, or an empty one when the API cannot be reached.
+
+    A filter that cannot load its labels should degrade to ids, not take the
+    whole page down with it.
+    """
+    try:
+        return load_customers(st.session_state.get("api_base_url", DEFAULT_API))
+    except ApiError:
+        return []
+
+
+def customer_label(customer: dict[str, Any]) -> str:
+    """Name first, id second - the analyst recognises the name."""
+    return f"{customer['full_name']} ({customer['user_id']})"
+
+
+def customer_labels(roster: list[dict[str, Any]]) -> dict[str, str]:
+    """user_id -> display label, for controls whose values must stay ids."""
+    return {customer["user_id"]: customer_label(customer) for customer in roster}
+
+
+def default_customer_index(customers: list[dict[str, Any]]) -> int:
+    """Preselect a seeded customer with a real baseline.
+
+    Customers sort by name, and ad-hoc ids typed before this was a picker get
+    a "Customer <id>" placeholder name that sorts to the front - so position 0
+    is the least useful account to score against, not the most.
+    """
+    for index, customer in enumerate(customers):
+        if customer["user_id"] == DEFAULT_CUSTOMER:
+            return index
+    return 0
+
+
 def _custom_form() -> None:
     """Free-form transaction entry for ad-hoc testing."""
+    customers = customer_roster()
+
     with st.form("custom_transaction", border=False):
         row1 = st.columns(3)
-        user_id = row1[0].text_input("Customer", value="user_101")
+        # A picker, not free text: a typed id creates a customer with no
+        # history, and the engine cannot flag a baseline it has never seen.
+        if customers:
+            picked = row1[0].selectbox(
+                "Customer",
+                options=customers,
+                index=default_customer_index(customers),
+                format_func=customer_label,
+                help="Scored against this customer's own baseline",
+            )
+            user_id = picked["user_id"]
+        else:
+            user_id = row1[0].text_input("Customer", value="user_101")
         amount = row1[1].number_input("Amount (INR)", min_value=1.0, value=5000.0, step=500.0)
         location = row1[2].text_input("Location", value="Mumbai")
 
@@ -489,7 +549,13 @@ def render_monitoring(feed: dict[str, Any], groups: dict[str, list]) -> None:
             for scenario, column in zip(SCENARIOS, st.columns(len(SCENARIOS)), strict=True):
                 with column:
                     st.markdown(f"**{scenario.icon} {scenario.label}**")
-                    st.caption(scenario.expected)
+                    # Name the transaction count: Velocity posts four and
+                    # Travel two, so one click can raise more than one alert.
+                    st.caption(
+                        f"{scenario.expected} · {scenario.posts} txns"
+                        if scenario.posts > 1
+                        else scenario.expected
+                    )
                     if st.button("Run", key=f"run_{scenario.key}", width="stretch"):
                         submit(scenario.build(), scenario.label)
             with st.expander("Custom transaction"):
@@ -574,6 +640,23 @@ ALERT_TABS: tuple[tuple[str, str, str, str], ...] = (
     ("Past SLA", "⏱", "response target elapsed", "is-warning"),
     ("Closed", "✓", "investigations finished", "is-good"),
 )
+
+
+SEVERITY_ORDER = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2}
+
+
+def order_alerts(alerts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Queue order: breached SLA first, then severity, then newest.
+
+    Python's sort is stable, so ordering by recency and re-sorting by urgency
+    keeps recency inside each band. An alert you just raised lands at the top
+    of its group instead of behind every older alert of the same severity.
+    """
+    newest_first = sorted(alerts, key=lambda a: a["created_at"], reverse=True)
+    return sorted(
+        newest_first,
+        key=lambda a: (not a["is_overdue"], SEVERITY_ORDER.get(a["severity"], 9)),
+    )
 
 
 def _matches_tab(alert: dict[str, Any], tab: str) -> bool:
@@ -672,12 +755,7 @@ def render_alerts() -> None:
         )
         return
 
-    # Breached SLA first, then severity, then oldest - the work queue order.
-    order = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2}
-    for alert in sorted(
-        visible,
-        key=lambda a: (not a["is_overdue"], order.get(a["severity"], 9), a["created_at"]),
-    ):
+    for alert in order_alerts(visible):
         with st.container(border=True):
             ui.write(ui.alert_headline(alert))
             with st.expander("Detail"):
@@ -736,8 +814,14 @@ def render_queue(feed: dict[str, Any], groups: dict[str, list]) -> None:
         "Decision", list(theme.STATUS), default=list(theme.STATUS),
         format_func=lambda key: theme.STATUS[key]["label"],
     )
+    # Options stay user_ids - the filter below matches on them - while the
+    # label shown is the customer's name, as in the simulator's picker.
+    labels = customer_labels(customer_roster())
     customers = controls[2].multiselect(
-        "Customer", sorted({r["user_id"] for r in records}), default=[]
+        "Customer",
+        sorted({r["user_id"] for r in records}, key=lambda uid: labels.get(uid, uid)),
+        default=[],
+        format_func=lambda uid: labels.get(uid, uid),
     )
     min_risk = controls[3].number_input("Min risk", 0, 100, 0, step=10)
 
